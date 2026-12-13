@@ -1,0 +1,16 @@
+# Jam Roguelite Roadmap
+
+Inspired by *NBA Jam* and *Tape to Tape*.
+
+## 1. Core 2v2 / 3v3 Arcade Basketball
+- [ ] **Hardwood Court & Hoop Geometry:** Half-court / full-court bounds, 3-point arc, rim/backboard physics.
+- [ ] **Dribble, Pass, Turbo & Shove:** Responsive Left Stick movement, `A` pass/steal, `B` shove/block, `RB` turbo.
+- [ ] **Dunks, Alley-Oops & Shot Timing:** High-flying baseline dunks, mid-air alley-oops, and shatterable glass backboards.
+- [ ] **"He's On Fire!" 3-Streak Multiplier:** 3 consecutive buckets ignite the player with infinite turbo and boosted contested shots.
+- [ ] **24-Second Shot Clock & Goaltending Chaos:** Penalty-free shoves, mid-air blocks, and buzzer-beater slow-mo.
+
+## 2. Roguelite Run & Meta-Progression
+- [ ] **Captain & Archetype Draft:** Pick *Skywalker* (Dunker), *Deadeye* (3PT), *Lockdown* (Defender), or *Floor General* (Playmaker).
+- [ ] **4-Round Tournament Bracket:** Knockout bracket leading to Boss Squad (*Monstar Five*).
+- [ ] **Between-Match Relic Draft (1-of-3):** *Permanent On Fire*, *Double Rim Magnet*, *Turbo Shove*, *4-Point Line*, *Glass Shatter Stun*.
+- [ ] **Locker Room Meta-Shop & Persistent Achievements (`SDL_GetPrefPath`):** Unlockable captains, courts, and toast popups.
