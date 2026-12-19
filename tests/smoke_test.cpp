@@ -366,6 +366,209 @@ void testShootAndScore() {
     assert(match.players[2].hasBall);
 }
 
+void testShotTimingMeterEarlyGreenLate() {
+    using namespace jam::game;
+
+    const float dt = 1.0f / 60.0f;
+
+    // 1. Green release (~0.65 * 0.75s = 0.4875s -> ~29 frames)
+    MatchState greenMatch = createDefaultMatch();
+    greenMatch.players[0].pos = {960.0f, 360.0f, 0.0f};
+    greenMatch.players[0].hasBall = true;
+    greenMatch.players[2].pos = {700.0f, 200.0f, 0.0f};
+    greenMatch.players[3].pos = {700.0f, 520.0f, 0.0f};
+
+    std::array<PlayerInput, 4> inputs{};
+    inputs[0].shootPressed = true;
+    inputs[0].shootHeld = true;
+    stepMatch(greenMatch, inputs, dt);
+    assert(greenMatch.players[0].shotCharging);
+
+    inputs[0].shootPressed = false;
+    for (int i = 0; i < 29; ++i) {
+        stepMatch(greenMatch, inputs, dt);
+    }
+    inputs[0].shootHeld = false;
+    const ActionEvents releaseEv = stepMatch(greenMatch, inputs, dt);
+    assert(releaseEv.shotLaunched);
+    assert(releaseEv.shotTiming == ShotTimingResult::Green);
+
+    bool greenScored = false;
+    for (int i = 0; i < 120; ++i) {
+        if (stepMatch(greenMatch, inputs, dt).scored) {
+            greenScored = true;
+            break;
+        }
+    }
+    assert(greenScored);
+    assert(greenMatch.homeScore == 2);
+
+    // 2. Early release (~0.20s) misses
+    MatchState earlyMatch = createDefaultMatch();
+    earlyMatch.players[0].pos = {960.0f, 360.0f, 0.0f};
+    earlyMatch.players[0].hasBall = true;
+    earlyMatch.players[2].pos = {700.0f, 200.0f, 0.0f};
+    earlyMatch.players[3].pos = {700.0f, 520.0f, 0.0f};
+
+    std::array<PlayerInput, 4> earlyIn{};
+    earlyIn[0].shootPressed = true;
+    earlyIn[0].shootHeld = true;
+    stepMatch(earlyMatch, earlyIn, dt);
+    earlyIn[0].shootPressed = false;
+    for (int i = 0; i < 10; ++i) {
+        stepMatch(earlyMatch, earlyIn, dt);
+    }
+    earlyIn[0].shootHeld = false;
+    const ActionEvents earlyEv = stepMatch(earlyMatch, earlyIn, dt);
+    assert(earlyEv.shotLaunched);
+    assert(earlyEv.shotTiming == ShotTimingResult::Early);
+
+    bool earlyScored = false;
+    for (int i = 0; i < 90; ++i) {
+        if (stepMatch(earlyMatch, earlyIn, dt).scored) {
+            earlyScored = true;
+            break;
+        }
+    }
+    assert(!earlyScored);
+
+    // 3. Holding past maxShotChargeTime auto-releases as Late and misses
+    MatchState lateMatch = createDefaultMatch();
+    lateMatch.players[0].pos = {960.0f, 360.0f, 0.0f};
+    lateMatch.players[0].hasBall = true;
+    lateMatch.players[2].pos = {700.0f, 200.0f, 0.0f};
+    lateMatch.players[3].pos = {700.0f, 520.0f, 0.0f};
+
+    std::array<PlayerInput, 4> lateIn{};
+    lateIn[0].shootPressed = true;
+    lateIn[0].shootHeld = true;
+    bool lateLaunched = false;
+    for (int i = 0; i < 60; ++i) {
+        const ActionEvents ev = stepMatch(lateMatch, lateIn, dt);
+        lateIn[0].shootPressed = false;
+        if (ev.shotLaunched) {
+            lateLaunched = true;
+            assert(ev.shotTiming == ShotTimingResult::Late);
+            break;
+        }
+    }
+    assert(lateLaunched);
+}
+
+void testHighFlyingDunkAndGlassShatter() {
+    using namespace jam::game;
+
+    const float dt = 1.0f / 60.0f;
+
+    // Turbo baseline dunk shatters the glass backboard
+    MatchState match = createDefaultMatch();
+    match.players[0].pos = {1080.0f, 440.0f, 0.0f};
+    match.players[0].hasBall = true;
+    match.players[2].pos = {600.0f, 200.0f, 0.0f};
+    match.players[3].pos = {600.0f, 520.0f, 0.0f};
+
+    std::array<PlayerInput, 4> inputs{};
+    inputs[0].shootPressed = true;
+    inputs[0].shootHeld = true;
+    inputs[0].turboHeld = true;
+    stepMatch(match, inputs, dt);
+    assert(match.players[0].dunkActive);
+    assert(match.players[0].dunkWithTurbo);
+
+    inputs[0] = PlayerInput{};
+    bool dunked = false;
+    bool shattered = false;
+    float peakZ = 0.0f;
+    for (int i = 0; i < 45; ++i) {
+        peakZ = std::max(peakZ, match.players[0].pos.z);
+        const ActionEvents ev = stepMatch(match, inputs, dt);
+        if (ev.dunked) {
+            dunked = true;
+            shattered = ev.backboardShattered;
+            assert(ev.scored);
+            assert(ev.pointsScored == 2);
+            assert(ev.scoringTeam == Team::Home);
+            break;
+        }
+    }
+    assert(dunked);
+    assert(shattered);
+    assert(peakZ > 110.0f);
+    assert(match.homeScore == 2);
+    assert(match.backboardShattered[1]);
+    assert(match.rimShakeTimer > 0.0f);
+    assert(match.celebrationTimer > 0.0f);
+    assert(match.lastScoreWasDunk);
+
+    // Non-turbo dunk scores without shattering glass
+    MatchState softMatch = createDefaultMatch();
+    softMatch.players[0].pos = {1060.0f, 360.0f, 0.0f};
+    softMatch.players[0].hasBall = true;
+    softMatch.players[0].turbo = 0.0f;
+    std::array<PlayerInput, 4> softIn{};
+    softIn[0].shootPressed = true;
+    stepMatch(softMatch, softIn, dt);
+    assert(softMatch.players[0].dunkActive);
+    assert(!softMatch.players[0].dunkWithTurbo);
+
+    softIn[0] = PlayerInput{};
+    bool softDunked = false;
+    for (int i = 0; i < 45; ++i) {
+        const ActionEvents ev = stepMatch(softMatch, softIn, dt);
+        if (ev.dunked) {
+            softDunked = true;
+            assert(!ev.backboardShattered);
+            break;
+        }
+    }
+    assert(softDunked);
+    assert(!softMatch.backboardShattered[1]);
+}
+
+void testAlleyOopLobAndMidAirSlam() {
+    using namespace jam::game;
+
+    const float dt = 1.0f / 60.0f;
+    MatchState match = createDefaultMatch();
+    match.players[0].pos = {820.0f, 360.0f, 0.0f};
+    match.players[0].hasBall = true;
+    match.players[1].pos = {1040.0f, 310.0f, 0.0f};
+    match.players[1].hasBall = false;
+    match.players[2].pos = {600.0f, 180.0f, 0.0f};
+    match.players[3].pos = {600.0f, 540.0f, 0.0f};
+
+    std::array<PlayerInput, 4> inputs{};
+    inputs[0].alleyOopPressed = true;
+    const ActionEvents lobEv = stepMatch(match, inputs, dt);
+    assert(lobEv.alleyOopLobbed);
+    assert(match.alleyOopActive);
+    assert(!match.players[0].hasBall);
+    assert(match.players[1].vel.z > 0.0f);
+
+    inputs[0] = PlayerInput{};
+    bool oopCaught = false;
+    bool oopDunked = false;
+    for (int i = 0; i < 90; ++i) {
+        inputs[1] = computeAiInput(match, 1);
+        const ActionEvents ev = stepMatch(match, inputs, dt);
+        if (ev.alleyOopCompleted) {
+            oopCaught = true;
+        }
+        if (ev.dunked) {
+            oopDunked = true;
+            assert(ev.scored);
+            assert(ev.pointsScored == 2);
+            assert(ev.backboardShattered);
+            break;
+        }
+    }
+    assert(oopCaught);
+    assert(oopDunked);
+    assert(match.homeScore == 2);
+    assert(match.lastScoreWasAlleyOop);
+    assert(match.backboardShattered[1]);
+}
+
 } // namespace
 
 int main() {
@@ -389,5 +592,9 @@ int main() {
     testStealPossession();
     testShoveAndBlock();
     testShootAndScore();
+
+    testShotTimingMeterEarlyGreenLate();
+    testHighFlyingDunkAndGlassShatter();
+    testAlleyOopLobAndMidAirSlam();
     return 0;
 }
