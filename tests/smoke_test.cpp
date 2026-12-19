@@ -1,5 +1,6 @@
 #include "court_physics.hpp"
 #include "gameplay.hpp"
+#include "roguelite.hpp"
 
 #include <array>
 #include <cassert>
@@ -758,6 +759,130 @@ void testShotClockTurnoverGoaltendingAndBuzzerBeaterSlowMo() {
     assert(!gtMatch.ball.inFlight);
 }
 
+void testCaptainArchetypeDraftAndStatEffects() {
+    using namespace jam::game;
+    using namespace jam::roguelite;
+
+    // 1. Draft navigation wraps cleanly across all 4 captains
+    TournamentRun run{};
+    assert(run.phase == RunPhase::Draft);
+    assert(run.selectedCaptainSpec().archetype == CaptainArchetype::Skywalker);
+    run.moveDraftSelection(1);
+    assert(run.selectedCaptainSpec().archetype == CaptainArchetype::Deadeye);
+    run.moveDraftSelection(1);
+    assert(run.selectedCaptainSpec().archetype == CaptainArchetype::Lockdown);
+    run.moveDraftSelection(1);
+    assert(run.selectedCaptainSpec().archetype == CaptainArchetype::FloorGeneral);
+    run.moveDraftSelection(1);
+    assert(run.selectedCaptainSpec().archetype == CaptainArchetype::Skywalker);
+    run.moveDraftSelection(-1);
+    assert(run.selectedCaptainSpec().archetype == CaptainArchetype::FloorGeneral);
+
+    // 2. Skywalker (Dunker): extended dunk range where default player cannot dunk
+    MatchState defaultMatch = createDefaultMatch();
+    defaultMatch.players[0].pos = {975.0f, 360.0f, 0.0f}; // dist to right hoop (1156,360) = 181 > 155
+    defaultMatch.players[0].hasBall = true;
+    assert(!canDunk(defaultMatch.players[0]));
+
+    MatchState skyMatch = createDefaultMatch();
+    applyCaptainToPlayer(skyMatch.players[0], CaptainArchetype::Skywalker);
+    skyMatch.players[0].pos = {975.0f, 360.0f, 0.0f}; // 181 <= 155 + 48 (203)
+    skyMatch.players[0].hasBall = true;
+    assert(canDunk(skyMatch.players[0]));
+
+    // 3. Deadeye (3PT): wider green window & reduced miss offset
+    PlayerState deadeye{};
+    applyCaptainToPlayer(deadeye, CaptainArchetype::Deadeye);
+    assert(evaluateShotTiming(0.49f) == ShotTimingResult::Early);
+    assert(evaluateShotTimingForPlayer(0.49f, deadeye) == ShotTimingResult::Green);
+    assert(deadeye.shotMissScale < 0.5f);
+
+    // 4. Lockdown (Defender): extended steal & shove reach
+    MatchState lockMatch = createDefaultMatch();
+    applyCaptainToPlayer(lockMatch.players[0], CaptainArchetype::Lockdown);
+    lockMatch.players[0].hasBall = false;
+    lockMatch.players[0].pos = {700.0f, 360.0f, 0.0f};
+    lockMatch.players[2].hasBall = true;
+    lockMatch.players[2].pos = {760.0f, 360.0f, 0.0f}; // dist = 60 (> 48 default, <= 66 lockdown)
+    assert(executeSteal(lockMatch, 0));
+    assert(lockMatch.players[0].hasBall);
+
+    // 5. Floor General (Playmaker): speed boost & extended alley-oop lob range
+    MatchState fgMatch = createDefaultMatch();
+    applyCaptainToPlayer(fgMatch.players[0], CaptainArchetype::FloorGeneral);
+    fgMatch.players[0].pos = {400.0f, 360.0f, 0.0f};
+    fgMatch.players[0].hasBall = true;
+    fgMatch.players[1].pos = {650.0f, 360.0f, 0.0f}; // dist to hoop = 506 (> 460 default, <= 550 FG)
+    assert(executeAlleyOopLob(fgMatch, 0));
+    assert(fgMatch.alleyOopActive);
+}
+
+void testFourRoundTournamentBracketToMonstarFive() {
+    using namespace jam::game;
+    using namespace jam::roguelite;
+
+    const float dt = 1.0f / 60.0f;
+    TournamentRun run{};
+    run.moveDraftSelection(1); // Deadeye
+    run.confirmDraft();
+    assert(run.phase == RunPhase::PreMatch);
+    assert(run.captain == CaptainArchetype::Deadeye);
+    assert(run.currentRound == 0);
+
+    // Progress through Rounds 1, 2, 3, and Round 4 (Monstar Five)
+    for (int r = 0; r < 4; ++r) {
+        assert(run.phase == RunPhase::PreMatch);
+        assert(run.currentRound == r);
+        const auto& spec = run.currentRoundSpec();
+        if (r == 3) {
+            assert(spec.isBoss);
+            assert(spec.targetScoreToWin == 21);
+        } else {
+            assert(!spec.isBoss);
+        }
+
+        MatchState match{};
+        run.startCurrentMatch(match);
+        assert(run.phase == RunPhase::Playing);
+        assert(match.players[0].greenWindowBonus > 0.0f);
+        assert(match.players[2].speedMult == spec.oppSpeedMult);
+
+        // Reach target score to win the round
+        match.homeScore = spec.targetScoreToWin;
+        std::array<PlayerInput, 4> idle{};
+        run.stepTournamentMatch(match, idle, dt);
+
+        if (r < 3) {
+            assert(run.phase == RunPhase::RoundVictory);
+            assert(run.roundWon[r]);
+            run.advanceToNextRound();
+        } else {
+            assert(run.phase == RunPhase::Championship);
+            assert(run.roundWon[3]);
+        }
+    }
+
+    // Overtime & Elimination check on a fresh run
+    TournamentRun otRun{};
+    otRun.confirmDraft();
+    MatchState otMatch{};
+    otRun.startCurrentMatch(otMatch);
+    otRun.matchClock = 0.01f;
+    otMatch.homeScore = 6;
+    otMatch.awayScore = 6;
+    std::array<PlayerInput, 4> idle{};
+    otRun.stepTournamentMatch(otMatch, idle, dt);
+    assert(otRun.overtime);
+    assert(otRun.matchClock == 15.0f);
+    assert(otRun.phase == RunPhase::Playing);
+
+    otMatch.awayScore = otRun.currentRoundSpec().targetScoreToWin;
+    otRun.stepTournamentMatch(otMatch, idle, dt);
+    assert(otRun.phase == RunPhase::Eliminated);
+    otRun.resetRun();
+    assert(otRun.phase == RunPhase::Draft);
+}
+
 } // namespace
 
 int main() {
@@ -788,5 +913,8 @@ int main() {
 
     testOnFireThreeStreakInfiniteTurboAndBoostedContestedShots();
     testShotClockTurnoverGoaltendingAndBuzzerBeaterSlowMo();
+
+    testCaptainArchetypeDraftAndStatEffects();
+    testFourRoundTournamentBracketToMonstarFive();
     return 0;
 }

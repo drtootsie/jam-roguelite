@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 
 namespace jam::game {
 
@@ -84,6 +85,21 @@ struct PlayerState {
     // Wave 3: "He's On Fire!" 3-streak multiplier
     int consecutiveBuckets = 0;
     bool onFire = false;
+
+    // Wave 4: Captain & Archetype stat modifiers (neutral defaults)
+    float speedMult = 1.0f;
+    float dunkRangeBonus = 0.0f;
+    float greenWindowBonus = 0.0f;
+    float shotMissScale = 1.0f;
+    float stealRangeBonus = 0.0f;
+    float shoveRangeBonus = 0.0f;
+    float blockReachBonus = 0.0f;
+    float passSpeedMult = 1.0f;
+    float alleyOopRangeBonus = 0.0f;
+    float turboRegenMult = 1.0f;
+    uint8_t jerseyR = 37;
+    uint8_t jerseyG = 99;
+    uint8_t jerseyB = 235;
 };
 
 struct MatchConfig {
@@ -371,12 +387,13 @@ inline void applyPlayerMovement(PlayerState& p, const PlayerInput& input, float 
         } else {
             p.turboActive = false;
             if (!input.turboHeld) {
-                p.turbo = std::min(cfg.maxTurbo, p.turbo + cfg.turboRegenPerSec * dt);
+                p.turbo = std::min(cfg.maxTurbo, p.turbo + cfg.turboRegenPerSec * p.turboRegenMult * dt);
             }
         }
 
-        const float speed = p.shotCharging ? (cfg.walkSpeed * 0.20f)
-                                           : (p.turboActive ? cfg.turboSpeed : cfg.walkSpeed);
+        const float baseSpeed = p.shotCharging ? (cfg.walkSpeed * 0.20f)
+                                               : (p.turboActive ? cfg.turboSpeed : cfg.walkSpeed);
+        const float speed = baseSpeed * p.speedMult;
         p.vel.x = dx * speed;
         p.vel.y = dy * speed;
         p.pos.x += p.vel.x * dt;
@@ -414,7 +431,8 @@ inline bool executePass(MatchState& state, int passerIdx,
     const float dx = leadX - passer.pos.x;
     const float dy = leadY - passer.pos.y;
     const float dist = std::hypot(dx, dy);
-    const float flightTime = std::clamp(dist / cfg.passSpeed, 0.12f, 0.65f);
+    const float effectivePassSpeed = std::max(100.0f, cfg.passSpeed * passer.passSpeedMult);
+    const float flightTime = std::clamp(dist / effectivePassSpeed, 0.10f, 0.65f);
 
     passer.hasBall = false;
     passer.shotCharging = false;
@@ -446,7 +464,7 @@ inline bool executeSteal(MatchState& state, int stealerIdx,
     if (holderIdx >= 0 && state.players[holderIdx].team != stealer.team) {
         PlayerState& holder = state.players[holderIdx];
         const float dist = std::hypot(holder.pos.x - stealer.pos.x, holder.pos.y - stealer.pos.y);
-        if (dist <= cfg.stealRange) {
+        if (dist <= cfg.stealRange + stealer.stealRangeBonus) {
             holder.hasBall = false;
             holder.pickupCooldown = 0.50f;
             holder.stunTimer = 0.22f;
@@ -481,7 +499,7 @@ inline void executeShoveOrBlock(MatchState& state, int actorIdx, bool turboHeld,
             actor.vel.z = cfg.blockJumpZVel;
         }
         const float ballDist = std::hypot(state.ball.pos.x - actor.pos.x, state.ball.pos.y - actor.pos.y);
-        if (ballDist <= cfg.blockReach && state.ball.pos.z <= actor.pos.z + 135.0f) {
+        if (ballDist <= cfg.blockReach + actor.blockReachBonus && state.ball.pos.z <= actor.pos.z + 135.0f) {
             const bool wasDescending = (state.ball.vel.z < 0.0f);
             state.ball.vel.x = -state.ball.vel.x * 0.55f + actor.facing.x * 140.0f;
             state.ball.vel.y = -state.ball.vel.y * 0.55f + actor.facing.y * 140.0f;
@@ -505,7 +523,7 @@ inline void executeShoveOrBlock(MatchState& state, int actorIdx, bool turboHeld,
 
     // Shove nearest opponent in range
     int targetIdx = -1;
-    float bestDist = cfg.shoveRange;
+    float bestDist = cfg.shoveRange + actor.shoveRangeBonus;
     for (int i = 0; i < static_cast<int>(state.players.size()); ++i) {
         if (state.players[i].team == actor.team) continue;
         const float dist = std::hypot(state.players[i].pos.x - actor.pos.x,
@@ -567,6 +585,16 @@ inline ShotTimingResult evaluateShotTiming(float meter, const MatchConfig& cfg =
     return ShotTimingResult::Green;
 }
 
+inline ShotTimingResult evaluateShotTimingForPlayer(float meter, const PlayerState& p,
+                                                   const MatchConfig& cfg = kDefaultMatchConfig) noexcept {
+    const float halfBonus = p.greenWindowBonus * 0.5f;
+    const float minW = std::max(0.05f, cfg.greenWindowMin - halfBonus);
+    const float maxW = std::min(0.95f, cfg.greenWindowMax + halfBonus);
+    if (meter < minW) return ShotTimingResult::Early;
+    if (meter > maxW) return ShotTimingResult::Late;
+    return ShotTimingResult::Green;
+}
+
 inline jam::court::Vec2 computeShotTargetOffset(float meter, jam::court::CourtSide targetHoop,
                                                 const MatchConfig& cfg = kDefaultMatchConfig) noexcept {
     const ShotTimingResult timing = evaluateShotTiming(meter, cfg);
@@ -590,7 +618,7 @@ inline bool canDunk(const PlayerState& p, const jam::court::CourtSpec& court = j
     }
     const auto& hoop = court.hoop(targetHoopForTeam(p.team));
     const float dist = std::hypot(hoop.center.x - p.pos.x, hoop.center.y - p.pos.y);
-    return dist <= cfg.dunkRange;
+    return dist <= cfg.dunkRange + p.dunkRangeBonus;
 }
 
 inline bool executeDunk(MatchState& state, int dunkerIdx, bool turboHeld, bool isAlleyOop,
@@ -604,7 +632,8 @@ inline bool executeDunk(MatchState& state, int dunkerIdx, bool turboHeld, bool i
     const jam::court::CourtSide targetHoop = targetHoopForTeam(dunker.team);
     const auto& hoop = court.hoop(targetHoop);
     const float dist = std::hypot(hoop.center.x - dunker.pos.x, hoop.center.y - dunker.pos.y);
-    const float maxRange = isAlleyOop ? (cfg.dunkRange * 1.45f) : cfg.dunkRange;
+    const float effectiveRange = cfg.dunkRange + dunker.dunkRangeBonus;
+    const float maxRange = isAlleyOop ? (effectiveRange * 1.45f) : effectiveRange;
     if (dist > maxRange) {
         return false;
     }
@@ -669,6 +698,7 @@ inline bool executeTimedShot(MatchState& state, int shooterIdx, ShotTimingResult
 
     const jam::court::CourtSide targetHoop = targetHoopForTeam(shooter.team);
     jam::court::Vec2 offset = computeShotTargetOffset(meter, targetHoop, cfg);
+    offset.x *= shooter.shotMissScale;
     const bool contested = isShotContested(state, shooterIdx, cfg);
     if (shooter.onFire) {
         offset.x *= cfg.onFireMissScale;
@@ -712,7 +742,7 @@ inline bool executeAlleyOopLob(MatchState& state, int passerIdx,
     const jam::court::CourtSide targetHoop = targetHoopForTeam(passer.team);
     const auto& hoop = court.hoop(targetHoop);
     const float mateToHoopDist = std::hypot(hoop.center.x - mate.pos.x, hoop.center.y - mate.pos.y);
-    if (mateToHoopDist > cfg.alleyOopMaxRange) {
+    if (mateToHoopDist > cfg.alleyOopMaxRange + passer.alleyOopRangeBonus) {
         return false;
     }
 
@@ -910,7 +940,7 @@ inline ActionEvents stepMatch(MatchState& state, const std::array<PlayerInput, 4
                 if (in.shootHeld) {
                     p.shotChargeTime += simDt;
                     if (p.shotChargeTime >= cfg.maxShotChargeTime) {
-                        const ShotTimingResult timing = evaluateShotTiming(1.0f, cfg);
+                        const ShotTimingResult timing = evaluateShotTimingForPlayer(1.0f, p, cfg);
                         if (executeTimedShot(state, i, timing, 1.0f, court, cfg)) {
                             events.shotLaunched = true;
                             events.shotTiming = timing;
@@ -918,7 +948,7 @@ inline ActionEvents stepMatch(MatchState& state, const std::array<PlayerInput, 4
                     }
                 } else {
                     const float meter = std::clamp(p.shotChargeTime / std::max(0.01f, cfg.maxShotChargeTime), 0.0f, 1.0f);
-                    const ShotTimingResult timing = evaluateShotTiming(meter, cfg);
+                    const ShotTimingResult timing = evaluateShotTimingForPlayer(meter, p, cfg);
                     if (executeTimedShot(state, i, timing, meter, court, cfg)) {
                         events.shotLaunched = true;
                         events.shotTiming = timing;

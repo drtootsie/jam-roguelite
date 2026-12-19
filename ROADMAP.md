@@ -10,7 +10,7 @@ Inspired by *NBA Jam* and *Tape to Tape*.
 - [x] **24-Second Shot Clock & Goaltending Chaos:** Penalty-free shoves, mid-air blocks, and buzzer-beater slow-mo.
 
 ## 2. Roguelite Run & Meta-Progression
-- [ ] **Captain & Archetype Draft:** Pick *Skywalker* (Dunker), *Deadeye* (3PT), *Lockdown* (Defender), or *Floor General* (Playmaker).
-- [ ] **4-Round Tournament Bracket:** Knockout bracket leading to Boss Squad (*Monstar Five*).
+- [x] **Captain & Archetype Draft:** Pick *Skywalker* (Dunker), *Deadeye* (3PT), *Lockdown* (Defender), or *Floor General* (Playmaker).
+- [x] **4-Round Tournament Bracket:** Knockout bracket leading to Boss Squad (*Monstar Five*).
 - [ ] **Between-Match Relic Draft (1-of-3):** *Permanent On Fire*, *Double Rim Magnet*, *Turbo Shove*, *4-Point Line*, *Glass Shatter Stun*.
 - [ ] **Locker Room Meta-Shop & Persistent Achievements (`SDL_GetPrefPath`):** Unlockable captains, courts, and toast popups.
