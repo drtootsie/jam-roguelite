@@ -59,6 +59,10 @@ struct CourtSpec {
     float threePtRadius = 285.0f;
     float threePtCornerHalfSpan = 264.0f;
 
+    // Wave 5: 4-Point Line relic extension
+    float fourPointRadius = 395.0f;
+    bool fourPointLineEnabled = false;
+
     HoopSpec leftHoop{
         {124.0f, 360.0f, 120.0f},
         14.0f,
@@ -146,8 +150,25 @@ inline bool isThreePointer(float x, float y, bool targetRightHoop,
     return isThreePointer(x, y, targetRightHoop ? CourtSide::Right : CourtSide::Left, court);
 }
 
+inline bool isFourPointer(float x, float y, CourtSide targetHoop,
+                          const CourtSpec& court = kDefaultCourt) noexcept {
+    const HoopSpec& hoop = court.hoop(targetHoop);
+    const float dy = std::abs(y - hoop.center.y);
+    const float dx = (targetHoop == CourtSide::Right)
+                         ? (hoop.center.x - x)
+                         : (x - hoop.center.x);
+    if (dx <= 0.0f) {
+        return false;
+    }
+    const float distSq = dx * dx + dy * dy;
+    return distSq >= court.fourPointRadius * court.fourPointRadius;
+}
+
 inline int shotPointValue(float x, float y, CourtSide targetHoop,
                           const CourtSpec& court = kDefaultCourt) noexcept {
+    if (court.fourPointLineEnabled && isFourPointer(x, y, targetHoop, court)) {
+        return 4;
+    }
     return isThreePointer(x, y, targetHoop, court) ? 3 : 2;
 }
 
@@ -173,6 +194,7 @@ struct BallState {
     Vec2 shotOrigin{640.0f, 360.0f};
     int shotPoints = 2;
     bool scoredThisShot = false;
+    float rimMagnetScale = 1.0f;
 };
 
 struct StepResult {
@@ -289,8 +311,9 @@ inline bool checkBasketScore(BallState& ball, const Vec3& prevPos,
     const float crossX = prevPos.x + (ball.pos.x - prevPos.x) * frac;
     const float crossY = prevPos.y + (ball.pos.y - prevPos.y) * frac;
     const float horizDist = std::hypot(crossX - hoop.center.x, crossY - hoop.center.y);
+    const float effectiveRadius = hoop.rimRadius * std::max(1.0f, ball.rimMagnetScale);
 
-    if (horizDist <= hoop.rimRadius) {
+    if (horizDist <= effectiveRadius) {
         ball.scoredThisShot = true;
         ball.vel.x *= 0.35f;
         ball.vel.y *= 0.35f;
@@ -321,10 +344,22 @@ inline StepResult stepBallPhysics(BallState& ball, float dt,
     constexpr CourtSide sides[2] = {CourtSide::Left, CourtSide::Right};
     for (CourtSide side : sides) {
         const HoopSpec& hoop = court.hoop(side);
+        const float horizDist = std::hypot(ball.pos.x - hoop.center.x, ball.pos.y - hoop.center.y);
+        const bool magnetActive = (ball.rimMagnetScale > 1.0f && ball.inFlight &&
+                                   ball.vel.z < 0.0f && side == ball.targetHoop);
+        const float magnetRadius = hoop.rimRadius * std::max(1.0f, ball.rimMagnetScale);
+        if (magnetActive && ball.pos.z <= hoop.center.z + 60.0f &&
+            ball.pos.z >= hoop.center.z - 12.0f && horizDist <= magnetRadius * 1.4f &&
+            horizDist > 1e-4f) {
+            const float pull = 280.0f * dt;
+            ball.vel.x += ((hoop.center.x - ball.pos.x) / horizDist) * pull;
+            ball.vel.y += ((hoop.center.y - ball.pos.y) / horizDist) * pull;
+        }
         if (detail::resolveBackboardCollision(ball, prevPos, hoop, cfg)) {
             result.hitBackboard = true;
         }
-        if (detail::resolveRimCollision(ball, hoop, cfg)) {
+        const bool skipRimForMagnet = magnetActive && (horizDist <= magnetRadius);
+        if (!skipRimForMagnet && detail::resolveRimCollision(ball, hoop, cfg)) {
             result.hitRim = true;
         }
         if (!result.scored && detail::checkBasketScore(ball, prevPos, hoop)) {

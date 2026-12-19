@@ -16,6 +16,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 
 #include "court_physics.hpp"
 #include "gameplay.hpp"
+#include "meta_progression.hpp"
 #include "roguelite.hpp"
 
 #include <algorithm>
@@ -24,6 +25,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 namespace {
 
@@ -97,12 +99,26 @@ void drawThreePointLine(SDL_Renderer* renderer, const jam::court::CourtSpec& cou
     }
 }
 
-void drawHardwoodCourt(SDL_Renderer* renderer, const jam::court::CourtSpec& court) {
+void drawFourPointLine(SDL_Renderer* renderer, const jam::court::CourtSpec& court,
+                       jam::court::CourtSide side) {
+    const auto& hoop = court.hoop(side);
+    const float maxDy = court.center.y - court.bounds.top;
+    const float halfAngle = std::asin(std::clamp(maxDy / std::max(1.0f, court.fourPointRadius), 0.0f, 1.0f));
+    if (side == jam::court::CourtSide::Left) {
+        drawArc(renderer, hoop.center.x, hoop.center.y, court.fourPointRadius, -halfAngle, halfAngle, 48);
+    } else {
+        drawArc(renderer, hoop.center.x, hoop.center.y, court.fourPointRadius,
+                kPi - halfAngle, kPi + halfAngle, 48);
+    }
+}
+
+void drawHardwoodCourt(SDL_Renderer* renderer, const jam::court::CourtSpec& court,
+                       const jam::meta::CourtThemeSpec& theme, bool fourPointActive) {
     // Arena surround
-    SDL_SetRenderDrawColor(renderer, 16, 24, 40, 255);
+    SDL_SetRenderDrawColor(renderer, theme.surroundR, theme.surroundG, theme.surroundB, 255);
     SDL_RenderClear(renderer);
 
-    // Hardwood floor planks inside court bounds
+    // Hardwood / themed floor planks inside court bounds
     const int left = toInt(court.bounds.left);
     const int top = toInt(court.bounds.top);
     const int width = toInt(court.bounds.width());
@@ -111,19 +127,19 @@ void drawHardwoodCourt(SDL_Renderer* renderer, const jam::court::CourtSpec& cour
     for (int y = top, row = 0; y < top + height; y += plankHeight, ++row) {
         const int h = std::min(plankHeight, top + height - y);
         if (row % 2 == 0) {
-            SDL_SetRenderDrawColor(renderer, 198, 148, 90, 255);
+            SDL_SetRenderDrawColor(renderer, theme.plankEvenR, theme.plankEvenG, theme.plankEvenB, 255);
         } else {
-            SDL_SetRenderDrawColor(renderer, 184, 134, 78, 255);
+            SDL_SetRenderDrawColor(renderer, theme.plankOddR, theme.plankOddG, theme.plankOddB, 255);
         }
         SDL_Rect plank{left, y, width, h};
         SDL_RenderFillRect(renderer, &plank);
 
-        SDL_SetRenderDrawColor(renderer, 164, 116, 64, 255);
+        SDL_SetRenderDrawColor(renderer, theme.plankLineR, theme.plankLineG, theme.plankLineB, 255);
         SDL_RenderDrawLine(renderer, left, y, left + width, y);
     }
 
     // Paint / Key areas
-    SDL_SetRenderDrawColor(renderer, 30, 58, 138, 255);
+    SDL_SetRenderDrawColor(renderer, theme.keyR, theme.keyG, theme.keyB, 255);
     SDL_Rect leftKeyRect{
         toInt(court.leftKey.left), toInt(court.leftKey.top),
         toInt(court.leftKey.width()), toInt(court.leftKey.height())
@@ -136,7 +152,7 @@ void drawHardwoodCourt(SDL_Renderer* renderer, const jam::court::CourtSpec& cour
     SDL_RenderFillRect(renderer, &rightKeyRect);
 
     // Crisp court lines
-    SDL_SetRenderDrawColor(renderer, 248, 250, 252, 255);
+    SDL_SetRenderDrawColor(renderer, theme.lineR, theme.lineG, theme.lineB, 255);
     SDL_Rect outerBounds{left, top, width, height};
     SDL_RenderDrawRect(renderer, &outerBounds);
     SDL_RenderDrawRect(renderer, &leftKeyRect);
@@ -154,6 +170,13 @@ void drawHardwoodCourt(SDL_Renderer* renderer, const jam::court::CourtSpec& cour
     // 3-Point arcs and corner-3 straightaways
     drawThreePointLine(renderer, court, jam::court::CourtSide::Left);
     drawThreePointLine(renderer, court, jam::court::CourtSide::Right);
+
+    // Optional 4-Point Line relic arc
+    if (fourPointActive || court.fourPointLineEnabled) {
+        SDL_SetRenderDrawColor(renderer, 192, 132, 252, 255);
+        drawFourPointLine(renderer, court, jam::court::CourtSide::Left);
+        drawFourPointLine(renderer, court, jam::court::CourtSide::Right);
+    }
 }
 
 void drawHoop(SDL_Renderer* renderer, const jam::court::CourtSpec& court,
@@ -290,9 +313,11 @@ void drawScoreHud(SDL_Renderer* renderer, int homeScore, int awayScore,
     drawDigit(renderer, (scSeconds / 10) % 10, 629, 23, 3);
     drawDigit(renderer, scSeconds % 10, 645, 23, 3);
 
-    // Shot value badge (2PT vs 3PT indicator)
+    // Shot value badge (2PT vs 3PT vs 4PT indicator)
     SDL_Rect badge{675, 18, 42, 26};
-    if (shotValue == 3) {
+    if (shotValue == 4) {
+        SDL_SetRenderDrawColor(renderer, 168, 85, 247, 255);
+    } else if (shotValue == 3) {
         SDL_SetRenderDrawColor(renderer, 234, 88, 12, 255);
     } else {
         SDL_SetRenderDrawColor(renderer, 37, 99, 235, 255);
@@ -448,6 +473,14 @@ constexpr uint16_t glyphBits(char c) noexcept {
         case '!': return 0b010010010000010;
         case '%': return 0b101001010100101;
         case '|': return 0b010010010010010;
+        case '(': return 0b001010010010001;
+        case ')': return 0b100010010010100;
+        case '[': return 0b110100100100110;
+        case ']': return 0b011001001001011;
+        case '$': return 0b011110010011110;
+        case ',': return 0b000000000010100;
+        case '\'': return 0b010010000000000;
+        case '&': return 0b010101010101011;
         default:  return 0;
     }
 }
@@ -498,29 +531,92 @@ void drawRoundClockHud(SDL_Renderer* renderer, const jam::roguelite::TournamentR
     drawText(renderer, buf, 42, 24, 3);
 }
 
-void drawCaptainDraftScreen(SDL_Renderer* renderer, const jam::roguelite::TournamentRun& run) {
+void drawActiveRelicsStrip(SDL_Renderer* renderer, const jam::roguelite::TournamentRun& run, int y) {
+    if (run.ownedRelicCount() <= 0) return;
+    int x = 30;
+    SDL_SetRenderDrawColor(renderer, 148, 163, 184, 255);
+    drawText(renderer, "RELICS:", x, y + 6, 2);
+    x += 66;
+    for (int i = 0; i < static_cast<int>(jam::roguelite::kRelics.size()); ++i) {
+        if (!run.ownedRelics[static_cast<size_t>(i)]) continue;
+        const auto& relic = jam::roguelite::kRelics[static_cast<size_t>(i)];
+        SDL_Rect pill{x, y, 88, 22};
+        SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
+        SDL_RenderFillRect(renderer, &pill);
+        SDL_SetRenderDrawColor(renderer, relic.r, relic.g, relic.b, 255);
+        SDL_RenderDrawRect(renderer, &pill);
+        drawTextCentered(renderer, relic.shortTag, x + 44, y + 6, 2);
+        x += 96;
+    }
+}
+
+void drawToastPopups(SDL_Renderer* renderer, const jam::meta::ToastQueue& toasts) {
+    const jam::meta::ToastNotification* toast = toasts.active();
+    if (!toast) return;
+
+    SDL_Rect box{845, 626, 405, 72};
+    SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
+    SDL_RenderFillRect(renderer, &box);
+    SDL_SetRenderDrawColor(renderer, toast->r, toast->g, toast->b, 255);
+    SDL_RenderDrawRect(renderer, &box);
+    SDL_Rect inner{box.x + 2, box.y + 2, box.w - 4, box.h - 4};
+    SDL_RenderDrawRect(renderer, &inner);
+
+    SDL_Rect badge{box.x + 12, box.y + 14, 10, 44};
+    SDL_RenderFillRect(renderer, &badge);
+
+    drawText(renderer, toast->title.c_str(), box.x + 32, box.y + 14, 3);
+    SDL_SetRenderDrawColor(renderer, 226, 232, 240, 255);
+    drawText(renderer, toast->subtitle.c_str(), box.x + 32, box.y + 42, 2);
+}
+
+void drawCaptainDraftScreen(SDL_Renderer* renderer, const jam::roguelite::TournamentRun& run,
+                            const jam::meta::MetaProfile& profile) {
     SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
     SDL_RenderClear(renderer);
 
     SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
-    drawTextCentered(renderer, "JAM ROGUELITE", 640, 42, 6);
+    drawTextCentered(renderer, "JAM ROGUELITE", 640, 28, 5);
     SDL_SetRenderDrawColor(renderer, 226, 232, 240, 255);
-    drawTextCentered(renderer, "DRAFT YOUR CAPTAIN", 640, 102, 4);
+    drawTextCentered(renderer, "DRAFT YOUR CAPTAIN", 640, 76, 3);
 
-    for (int i = 0; i < 4; ++i) {
-        const auto& cap = jam::roguelite::kCaptains[i];
+    char bucksBuf[48]{};
+    std::snprintf(bucksBuf, sizeof(bucksBuf), "BUCKS: $%d", profile.bucks);
+    SDL_SetRenderDrawColor(renderer, 74, 222, 128, 255);
+    drawText(renderer, bucksBuf, 1030, 32, 3);
+
+    char courtBuf[64]{};
+    std::snprintf(courtBuf, sizeof(courtBuf), "COURT: %s", profile.activeCourtTheme().name);
+    SDL_SetRenderDrawColor(renderer, 56, 189, 248, 255);
+    drawText(renderer, courtBuf, 36, 36, 2);
+
+    const int cols = 3;
+    const int cardW = 350;
+    const int cardH = 220;
+    const int gapX = 32;
+    const int gapY = 26;
+    const int startX = 640 - (cols * cardW + (cols - 1) * gapX) / 2;
+    const int startY = 128;
+
+    for (int i = 0; i < static_cast<int>(jam::roguelite::kCaptains.size()); ++i) {
+        const auto& cap = jam::roguelite::kCaptains[static_cast<size_t>(i)];
+        const bool unlocked = run.unlockedCaptains[static_cast<size_t>(i)];
         const bool selected = (i == run.selectedCaptainIndex);
-        const int cardW = 265;
-        const int cardH = 340;
-        const int gap = 28;
-        const int startX = 640 - (4 * cardW + 3 * gap) / 2;
-        const int x = startX + i * (cardW + gap);
-        const int y = 175;
+        const int row = i / cols;
+        const int col = i % cols;
+        const int x = startX + col * (cardW + gapX);
+        const int y = startY + row * (cardH + gapY);
 
         SDL_Rect card{x, y, cardW, cardH};
         SDL_SetRenderDrawColor(renderer, selected ? 30 : 20, selected ? 41 : 29, selected ? 59 : 46, 255);
         SDL_RenderFillRect(renderer, &card);
-        SDL_SetRenderDrawColor(renderer, selected ? 250 : 71, selected ? 204 : 85, selected ? 21 : 105, 255);
+        if (selected) {
+            SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+        } else if (unlocked) {
+            SDL_SetRenderDrawColor(renderer, 71, 85, 105, 255);
+        } else {
+            SDL_SetRenderDrawColor(renderer, 51, 65, 85, 255);
+        }
         SDL_RenderDrawRect(renderer, &card);
         if (selected) {
             SDL_Rect inner{x + 2, y + 2, cardW - 4, cardH - 4};
@@ -528,29 +624,225 @@ void drawCaptainDraftScreen(SDL_Renderer* renderer, const jam::roguelite::Tourna
         }
 
         // Jersey swatch
-        SDL_Rect jersey{x + cardW / 2 - 28, y + 36, 56, 68};
-        SDL_SetRenderDrawColor(renderer, cap.jerseyR, cap.jerseyG, cap.jerseyB, 255);
+        SDL_Rect jersey{x + 24, y + 28, 48, 58};
+        if (unlocked) {
+            SDL_SetRenderDrawColor(renderer, cap.jerseyR, cap.jerseyG, cap.jerseyB, 255);
+        } else {
+            SDL_SetRenderDrawColor(renderer, 71, 85, 105, 255);
+        }
         SDL_RenderFillRect(renderer, &jersey);
         SDL_SetRenderDrawColor(renderer, 248, 250, 252, 255);
         SDL_RenderDrawRect(renderer, &jersey);
 
-        SDL_SetRenderDrawColor(renderer, 248, 250, 252, 255);
-        drawTextCentered(renderer, cap.name, x + cardW / 2, y + 132, 3);
+        SDL_SetRenderDrawColor(renderer, unlocked ? 248 : 148, unlocked ? 250 : 163, unlocked ? 252 : 184, 255);
+        drawText(renderer, cap.name, x + 90, y + 32, 3);
 
         SDL_SetRenderDrawColor(renderer, cap.jerseyR, cap.jerseyG, cap.jerseyB, 255);
-        drawTextCentered(renderer, cap.role, x + cardW / 2, y + 166, 3);
+        drawText(renderer, cap.role, x + 90, y + 66, 2);
 
         SDL_SetRenderDrawColor(renderer, 148, 163, 184, 255);
-        drawTextCentered(renderer, cap.perkSummary, x + cardW / 2, y + 224, 2);
+        drawTextCentered(renderer, cap.perkSummary, x + cardW / 2, y + 124, 2);
 
-        if (selected) {
+        if (!unlocked) {
+            char lockBuf[48]{};
+            std::snprintf(lockBuf, sizeof(lockBuf), "LOCKED ($%d IN SHOP)", cap.unlockCost);
+            SDL_SetRenderDrawColor(renderer, 248, 113, 113, 255);
+            drawTextCentered(renderer, lockBuf, x + cardW / 2, y + 174, 2);
+        } else if (selected) {
             SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
-            drawTextCentered(renderer, "SELECTED", x + cardW / 2, y + 292, 3);
+            drawTextCentered(renderer, "SELECTED", x + cardW / 2, y + 172, 3);
         }
     }
 
     SDL_SetRenderDrawColor(renderer, 148, 163, 184, 255);
-    drawTextCentered(renderer, "D-PAD / STICK: CHOOSE   |   A / START: CONFIRM CAPTAIN", 640, 585, 3);
+    drawTextCentered(renderer, "D-PAD/STICK: CHOOSE  |  A/START: CONFIRM  |  Y: LOCKER ROOM", 640, 646, 3);
+}
+
+void drawRelicDraftScreen(SDL_Renderer* renderer, const jam::roguelite::TournamentRun& run) {
+    SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
+    SDL_RenderClear(renderer);
+
+    SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+    drawTextCentered(renderer, "BETWEEN-MATCH RELIC DRAFT", 640, 44, 5);
+
+    char subBuf[64]{};
+    std::snprintf(subBuf, sizeof(subBuf), "ROUND %d CLEAR - PICK 1 OF 3 RELICS", run.currentRound + 1);
+    SDL_SetRenderDrawColor(renderer, 74, 222, 128, 255);
+    drawTextCentered(renderer, subBuf, 640, 106, 3);
+
+    const int cardW = 340;
+    const int cardH = 330;
+    const int gap = 42;
+    const int startX = 640 - (3 * cardW + 2 * gap) / 2;
+    const int y = 175;
+
+    for (int i = 0; i < 3; ++i) {
+        const auto& relic = jam::roguelite::getRelicSpec(run.relicChoices[static_cast<size_t>(i)]);
+        const bool selected = (i == run.selectedRelicIndex);
+        const int x = startX + i * (cardW + gap);
+
+        SDL_Rect card{x, y, cardW, cardH};
+        SDL_SetRenderDrawColor(renderer, selected ? 30 : 20, selected ? 41 : 29, selected ? 59 : 46, 255);
+        SDL_RenderFillRect(renderer, &card);
+        SDL_SetRenderDrawColor(renderer, selected ? 250 : relic.r, selected ? 204 : relic.g, selected ? 21 : relic.b, 255);
+        SDL_RenderDrawRect(renderer, &card);
+        if (selected) {
+            SDL_Rect inner{x + 2, y + 2, cardW - 4, cardH - 4};
+            SDL_RenderDrawRect(renderer, &inner);
+        }
+
+        SDL_Rect banner{x + 24, y + 26, cardW - 48, 46};
+        SDL_SetRenderDrawColor(renderer, relic.r, relic.g, relic.b, 255);
+        SDL_RenderFillRect(renderer, &banner);
+        SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
+        drawTextCentered(renderer, relic.shortTag, x + cardW / 2, y + 40, 3);
+
+        SDL_SetRenderDrawColor(renderer, 248, 250, 252, 255);
+        drawTextCentered(renderer, relic.name, x + cardW / 2, y + 114, 3);
+
+        SDL_SetRenderDrawColor(renderer, 203, 213, 225, 255);
+        drawTextCentered(renderer, relic.description, x + cardW / 2, y + 188, 2);
+
+        if (selected) {
+            SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+            drawTextCentered(renderer, "SELECTED", x + cardW / 2, y + 268, 3);
+        }
+    }
+
+    SDL_SetRenderDrawColor(renderer, 148, 163, 184, 255);
+    drawTextCentered(renderer, "D-PAD/STICK: CHOOSE RELIC  |  A/START: EQUIP & CONTINUE", 640, 578, 3);
+}
+
+void drawLockerRoomScreen(SDL_Renderer* renderer, const jam::meta::MetaProfile& profile,
+                          int activeTab, int cursorIdx) {
+    SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
+    SDL_RenderClear(renderer);
+
+    SDL_SetRenderDrawColor(renderer, 56, 189, 248, 255);
+    drawTextCentered(renderer, "LOCKER ROOM META-SHOP", 640, 32, 5);
+
+    char bucksBuf[48]{};
+    std::snprintf(bucksBuf, sizeof(bucksBuf), "JAM BUCKS: $%d", profile.bucks);
+    SDL_SetRenderDrawColor(renderer, 74, 222, 128, 255);
+    drawText(renderer, bucksBuf, 980, 42, 3);
+
+    // 3 Tabs: CAPTAINS | COURTS | ACHIEVEMENTS
+    static constexpr const char* kTabNames[3] = {"CAPTAINS", "COURTS", "ACHIEVEMENTS"};
+    const int tabW = 280;
+    const int tabGap = 30;
+    const int tabStartX = 640 - (3 * tabW + 2 * tabGap) / 2;
+    for (int t = 0; t < 3; ++t) {
+        const bool isActive = (t == activeTab);
+        SDL_Rect tab{tabStartX + t * (tabW + tabGap), 96, tabW, 42};
+        SDL_SetRenderDrawColor(renderer, isActive ? 30 : 20, isActive ? 41 : 29, isActive ? 59 : 46, 255);
+        SDL_RenderFillRect(renderer, &tab);
+        SDL_SetRenderDrawColor(renderer, isActive ? 250 : 71, isActive ? 204 : 85, isActive ? 21 : 105, 255);
+        SDL_RenderDrawRect(renderer, &tab);
+        drawTextCentered(renderer, kTabNames[t], tab.x + tabW / 2, tab.y + 13, 3);
+    }
+
+    const int listX = 140;
+    const int listW = 1000;
+    if (activeTab == 0) {
+        for (int i = 0; i < static_cast<int>(jam::roguelite::kCaptains.size()); ++i) {
+            const auto& cap = jam::roguelite::kCaptains[static_cast<size_t>(i)];
+            const bool unlocked = profile.isCaptainUnlocked(i);
+            const bool selected = (i == cursorIdx);
+            const int y = 162 + i * 74;
+            SDL_Rect row{listX, y, listW, 62};
+            SDL_SetRenderDrawColor(renderer, selected ? 30 : 20, selected ? 41 : 29, selected ? 59 : 46, 255);
+            SDL_RenderFillRect(renderer, &row);
+            SDL_SetRenderDrawColor(renderer, selected ? 250 : 71, selected ? 204 : 85, selected ? 21 : 105, 255);
+            SDL_RenderDrawRect(renderer, &row);
+
+            SDL_Rect swatch{listX + 16, y + 13, 28, 36};
+            SDL_SetRenderDrawColor(renderer, cap.jerseyR, cap.jerseyG, cap.jerseyB, 255);
+            SDL_RenderFillRect(renderer, &swatch);
+
+            SDL_SetRenderDrawColor(renderer, 248, 250, 252, 255);
+            drawText(renderer, cap.name, listX + 62, y + 14, 3);
+            SDL_SetRenderDrawColor(renderer, 148, 163, 184, 255);
+            drawText(renderer, cap.perkSummary, listX + 62, y + 40, 2);
+
+            if (unlocked) {
+                SDL_SetRenderDrawColor(renderer, 74, 222, 128, 255);
+                drawText(renderer, "UNLOCKED", listX + 820, y + 22, 3);
+            } else {
+                char priceBuf[32]{};
+                std::snprintf(priceBuf, sizeof(priceBuf), "BUY: $%d", cap.unlockCost);
+                SDL_SetRenderDrawColor(renderer, profile.bucks >= cap.unlockCost ? 250 : 239,
+                                       profile.bucks >= cap.unlockCost ? 204 : 68,
+                                       profile.bucks >= cap.unlockCost ? 21 : 68, 255);
+                drawText(renderer, priceBuf, listX + 820, y + 22, 3);
+            }
+        }
+    } else if (activeTab == 1) {
+        for (int i = 0; i < static_cast<int>(jam::meta::kCourtThemes.size()); ++i) {
+            const auto& theme = jam::meta::kCourtThemes[static_cast<size_t>(i)];
+            const bool unlocked = profile.isCourtUnlocked(i);
+            const bool equipped = (profile.selectedCourtIndex == i);
+            const bool selected = (i == cursorIdx);
+            const int y = 176 + i * 100;
+            SDL_Rect row{listX, y, listW, 84};
+            SDL_SetRenderDrawColor(renderer, selected ? 30 : 20, selected ? 41 : 29, selected ? 59 : 46, 255);
+            SDL_RenderFillRect(renderer, &row);
+            SDL_SetRenderDrawColor(renderer, selected ? 250 : 71, selected ? 204 : 85, selected ? 21 : 105, 255);
+            SDL_RenderDrawRect(renderer, &row);
+
+            SDL_Rect floorPreview{listX + 18, y + 16, 68, 52};
+            SDL_SetRenderDrawColor(renderer, theme.plankEvenR, theme.plankEvenG, theme.plankEvenB, 255);
+            SDL_RenderFillRect(renderer, &floorPreview);
+            SDL_SetRenderDrawColor(renderer, theme.lineR, theme.lineG, theme.lineB, 255);
+            SDL_RenderDrawRect(renderer, &floorPreview);
+
+            SDL_SetRenderDrawColor(renderer, 248, 250, 252, 255);
+            drawText(renderer, theme.name, listX + 106, y + 18, 3);
+            SDL_SetRenderDrawColor(renderer, 148, 163, 184, 255);
+            drawText(renderer, theme.subtitle, listX + 106, y + 48, 2);
+
+            if (equipped) {
+                SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+                drawText(renderer, "EQUIPPED", listX + 800, y + 32, 3);
+            } else if (unlocked) {
+                SDL_SetRenderDrawColor(renderer, 74, 222, 128, 255);
+                drawText(renderer, "A: EQUIP", listX + 800, y + 32, 3);
+            } else {
+                char priceBuf[32]{};
+                std::snprintf(priceBuf, sizeof(priceBuf), "BUY: $%d", theme.unlockCost);
+                SDL_SetRenderDrawColor(renderer, profile.bucks >= theme.unlockCost ? 250 : 239,
+                                       profile.bucks >= theme.unlockCost ? 204 : 68,
+                                       profile.bucks >= theme.unlockCost ? 21 : 68, 255);
+                drawText(renderer, priceBuf, listX + 800, y + 32, 3);
+            }
+        }
+    } else {
+        for (int i = 0; i < static_cast<int>(jam::meta::kAchievements.size()); ++i) {
+            const auto& ach = jam::meta::kAchievements[static_cast<size_t>(i)];
+            const bool done = profile.isAchievementUnlocked(ach.id);
+            const bool selected = (i == cursorIdx);
+            const int y = 162 + i * 74;
+            SDL_Rect row{listX, y, listW, 62};
+            SDL_SetRenderDrawColor(renderer, selected ? 30 : 20, selected ? 41 : 29, selected ? 59 : 46, 255);
+            SDL_RenderFillRect(renderer, &row);
+            SDL_SetRenderDrawColor(renderer, done ? 74 : (selected ? 250 : 71),
+                                   done ? 222 : (selected ? 204 : 85),
+                                   done ? 128 : (selected ? 21 : 105), 255);
+            SDL_RenderDrawRect(renderer, &row);
+
+            SDL_SetRenderDrawColor(renderer, done ? 250 : 226, done ? 204 : 232, done ? 21 : 240, 255);
+            drawText(renderer, ach.title, listX + 24, y + 14, 3);
+            SDL_SetRenderDrawColor(renderer, 148, 163, 184, 255);
+            drawText(renderer, ach.desc, listX + 24, y + 40, 2);
+
+            char rewardBuf[32]{};
+            std::snprintf(rewardBuf, sizeof(rewardBuf), done ? "UNLOCKED (+$%d)" : "REWARD: +$%d", ach.rewardBucks);
+            SDL_SetRenderDrawColor(renderer, done ? 74 : 148, done ? 222 : 163, done ? 128 : 184, 255);
+            drawText(renderer, rewardBuf, listX + 740, y + 22, 2);
+        }
+    }
+
+    SDL_SetRenderDrawColor(renderer, 148, 163, 184, 255);
+    drawTextCentered(renderer, "LB/RB OR L/R: TAB  |  UP/DOWN: SELECT  |  A: BUY/EQUIP  |  B: BACK", 640, 648, 3);
 }
 
 void drawTournamentBracketScreen(SDL_Renderer* renderer, const jam::roguelite::TournamentRun& run) {
@@ -632,13 +924,15 @@ void drawTournamentBracketScreen(SDL_Renderer* renderer, const jam::roguelite::T
         }
     }
 
+    drawActiveRelicsStrip(renderer, run, 452);
+
     SDL_SetRenderDrawColor(renderer, 226, 232, 240, 255);
     const char* prompt = "PRESS A / START: TIP OFF";
     if (run.phase == jam::roguelite::RunPhase::RoundVictory) {
-        prompt = "PRESS A / START: NEXT ROUND";
+        prompt = "PRESS A / START: DRAFT RELIC (1 OF 3)";
     } else if (run.phase == jam::roguelite::RunPhase::Championship ||
                run.phase == jam::roguelite::RunPhase::Eliminated) {
-        prompt = "PRESS A / START: NEW DRAFT";
+        prompt = "A / START: NEW DRAFT   |   Y: LOCKER ROOM";
     }
     drawTextCentered(renderer, prompt, 640, 540, 3);
 }
@@ -668,16 +962,34 @@ int main(int argc, char* argv[]) {
     }
 
     const jam::court::CourtSpec& court = jam::court::kDefaultCourt;
+    char* prefPath = SDL_GetPrefPath("DrTootsie", "JamRoguelite");
+    const std::string savePath = prefPath ? (std::string(prefPath) + "meta_save.ini") : "meta_save.ini";
+    if (prefPath) {
+        SDL_free(prefPath);
+    }
+
+    jam::meta::MetaProfile profile = jam::meta::MetaProfile::loadFromFile(savePath);
+    jam::meta::ToastQueue toasts{};
+
     jam::roguelite::TournamentRun run{};
+    run.syncUnlockedCaptains(profile.unlockedCaptains);
     jam::game::MatchState match = jam::game::createDefaultMatch(court);
+
+    int lockerTab = 0;
+    int lockerCursor = 0;
 
     bool prevPassHeld = false;
     bool prevShoveHeld = false;
     bool prevShootHeld = false;
     bool prevAlleyOopHeld = false;
     bool prevConfirmHeld = false;
+    bool prevBackHeld = false;
     bool prevLeftHeld = false;
     bool prevRightHeld = false;
+    bool prevUpHeld = false;
+    bool prevDownHeld = false;
+    bool prevLbHeld = false;
+    bool prevRbHeld = false;
 
     bool running = true;
     uint64_t last = SDL_GetPerformanceCounter();
@@ -718,8 +1030,13 @@ int main(int argc, char* argv[]) {
         bool shootHeld = keys[SDL_SCANCODE_SPACE] != 0;
         bool alleyOopHeld = (keys[SDL_SCANCODE_Q] != 0) || (keys[SDL_SCANCODE_L] != 0);
         bool confirmHeld = (keys[SDL_SCANCODE_RETURN] != 0) || (keys[SDL_SCANCODE_SPACE] != 0) || (keys[SDL_SCANCODE_E] != 0);
+        bool backHeld = (keys[SDL_SCANCODE_F] != 0) || (keys[SDL_SCANCODE_K] != 0) || (keys[SDL_SCANCODE_BACKSPACE] != 0);
         bool navLeftHeld = (keys[SDL_SCANCODE_LEFT] != 0) || (keys[SDL_SCANCODE_A] != 0);
         bool navRightHeld = (keys[SDL_SCANCODE_RIGHT] != 0) || (keys[SDL_SCANCODE_D] != 0);
+        bool navUpHeld = (keys[SDL_SCANCODE_UP] != 0) || (keys[SDL_SCANCODE_W] != 0);
+        bool navDownHeld = (keys[SDL_SCANCODE_DOWN] != 0) || (keys[SDL_SCANCODE_S] != 0);
+        bool lbHeld = keys[SDL_SCANCODE_1] != 0;
+        bool rbHeld = keys[SDL_SCANCODE_2] != 0;
 
         if (controller) {
             float ax = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTX) / 32767.0f;
@@ -729,6 +1046,8 @@ int main(int argc, char* argv[]) {
             if (ay != 0.0f) humanIn.moveY = ay;
             if (ax < -0.5f) navLeftHeld = true;
             if (ax > 0.5f) navRightHeld = true;
+            if (ay < -0.5f) navUpHeld = true;
+            if (ay > 0.5f) navDownHeld = true;
             if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_LEFT)) {
                 humanIn.moveX = -1.0f;
                 navLeftHeld = true;
@@ -737,15 +1056,28 @@ int main(int argc, char* argv[]) {
                 humanIn.moveX = 1.0f;
                 navRightHeld = true;
             }
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_UP)) humanIn.moveY = -1.0f;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_DOWN)) humanIn.moveY = 1.0f;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) humanIn.turboHeld = true;
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_UP)) {
+                humanIn.moveY = -1.0f;
+                navUpHeld = true;
+            }
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_DOWN)) {
+                humanIn.moveY = 1.0f;
+                navDownHeld = true;
+            }
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) lbHeld = true;
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) {
+                humanIn.turboHeld = true;
+                rbHeld = true;
+            }
             if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_A)) {
                 passHeld = true;
                 confirmHeld = true;
             }
             if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_START)) confirmHeld = true;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_B)) shoveHeld = true;
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_B)) {
+                shoveHeld = true;
+                backHeld = true;
+            }
             if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_X)) shootHeld = true;
             if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_Y)) alleyOopHeld = true;
         }
@@ -756,26 +1088,107 @@ int main(int argc, char* argv[]) {
         humanIn.shootHeld = shootHeld;
         humanIn.alleyOopPressed = alleyOopHeld && !prevAlleyOopHeld;
         const bool confirmPressed = confirmHeld && !prevConfirmHeld;
+        const bool backPressed = backHeld && !prevBackHeld;
         const bool navLeftPressed = navLeftHeld && !prevLeftHeld;
         const bool navRightPressed = navRightHeld && !prevRightHeld;
+        const bool navUpPressed = navUpHeld && !prevUpHeld;
+        const bool navDownPressed = navDownHeld && !prevDownHeld;
+        const bool lbPressed = lbHeld && !prevLbHeld;
+        const bool rbPressed = rbHeld && !prevRbHeld;
         prevPassHeld = passHeld;
         prevShoveHeld = shoveHeld;
         prevShootHeld = shootHeld;
         prevAlleyOopHeld = alleyOopHeld;
         prevConfirmHeld = confirmHeld;
+        prevBackHeld = backHeld;
         prevLeftHeld = navLeftHeld;
         prevRightHeld = navRightHeld;
+        prevUpHeld = navUpHeld;
+        prevDownHeld = navDownHeld;
+        prevLbHeld = lbHeld;
+        prevRbHeld = rbHeld;
+
+        toasts.update(dt);
+
+        if (run.phase == jam::roguelite::RunPhase::LockerRoom) {
+            if (lbPressed || navLeftPressed) {
+                lockerTab = (lockerTab + 2) % 3;
+                lockerCursor = 0;
+            }
+            if (rbPressed || navRightPressed) {
+                lockerTab = (lockerTab + 1) % 3;
+                lockerCursor = 0;
+            }
+            const int maxItems = (lockerTab == 0)
+                                     ? static_cast<int>(jam::roguelite::kCaptains.size())
+                                     : ((lockerTab == 1)
+                                            ? static_cast<int>(jam::meta::kCourtThemes.size())
+                                            : static_cast<int>(jam::meta::kAchievements.size()));
+            if (navUpPressed) lockerCursor = (lockerCursor + maxItems - 1) % maxItems;
+            if (navDownPressed) lockerCursor = (lockerCursor + 1) % maxItems;
+            if (confirmPressed) {
+                bool purchasedOrEquipped = false;
+                if (lockerTab == 0) {
+                    const auto& cap = jam::roguelite::kCaptains[static_cast<size_t>(lockerCursor)];
+                    purchasedOrEquipped = profile.purchaseCaptain(lockerCursor, cap.unlockCost, cap.name, &toasts);
+                    if (purchasedOrEquipped) {
+                        run.syncUnlockedCaptains(profile.unlockedCaptains);
+                    }
+                } else if (lockerTab == 1) {
+                    purchasedOrEquipped = profile.purchaseOrSelectCourt(lockerCursor, &toasts);
+                }
+                if (purchasedOrEquipped) {
+                    profile.saveToFile(savePath);
+                }
+            }
+            if (backPressed) {
+                run.closeLockerRoom();
+            }
+            drawLockerRoomScreen(renderer, profile, lockerTab, lockerCursor);
+            drawToastPopups(renderer, toasts);
+            SDL_RenderPresent(renderer);
+            continue;
+        }
 
         if (run.phase == jam::roguelite::RunPhase::Draft) {
             if (navLeftPressed) run.moveDraftSelection(-1);
             if (navRightPressed) run.moveDraftSelection(1);
+            if (humanIn.alleyOopPressed) {
+                lockerTab = 0;
+                lockerCursor = 0;
+                run.openLockerRoom();
+            }
             if (confirmPressed) run.confirmDraft();
-            drawCaptainDraftScreen(renderer, run);
+            drawCaptainDraftScreen(renderer, run, profile);
+            drawToastPopups(renderer, toasts);
+            SDL_RenderPresent(renderer);
+            continue;
+        }
+
+        if (run.phase == jam::roguelite::RunPhase::RelicDraft) {
+            if (navLeftPressed) run.moveRelicSelection(-1);
+            if (navRightPressed) run.moveRelicSelection(1);
+            if (confirmPressed) {
+                const jam::roguelite::RelicId chosen = run.confirmRelicDraft();
+                const auto& spec = jam::roguelite::getRelicSpec(chosen);
+                toasts.push("RELIC EQUIPPED", spec.name, spec.r, spec.g, spec.b, 2.6f);
+                profile.recordRelicDrafted(&toasts);
+                profile.saveToFile(savePath);
+            }
+            drawRelicDraftScreen(renderer, run);
+            drawToastPopups(renderer, toasts);
             SDL_RenderPresent(renderer);
             continue;
         }
 
         if (run.phase != jam::roguelite::RunPhase::Playing) {
+            if ((run.phase == jam::roguelite::RunPhase::Championship ||
+                 run.phase == jam::roguelite::RunPhase::Eliminated) &&
+                humanIn.alleyOopPressed) {
+                lockerTab = 0;
+                lockerCursor = 0;
+                run.openLockerRoom();
+            }
             if (confirmPressed) {
                 if (run.phase == jam::roguelite::RunPhase::PreMatch) {
                     run.startCurrentMatch(match, court);
@@ -786,6 +1199,7 @@ int main(int argc, char* argv[]) {
                 }
             }
             drawTournamentBracketScreen(renderer, run);
+            drawToastPopups(renderer, toasts);
             SDL_RenderPresent(renderer);
             continue;
         }
@@ -796,14 +1210,33 @@ int main(int argc, char* argv[]) {
             inputs[i] = jam::game::computeAiInput(match, i, court);
         }
 
-        run.stepTournamentMatch(match, inputs, dt, court);
+        const auto prevPhase = run.phase;
+        const jam::game::ActionEvents events = run.stepTournamentMatch(match, inputs, dt, court);
+        bool dirtyProfile = profile.recordMatchEvents(events, &toasts);
+        if (prevPhase == jam::roguelite::RunPhase::Playing &&
+            run.phase == jam::roguelite::RunPhase::RoundVictory) {
+            profile.recordRoundVictory(run.currentRound + 1);
+            dirtyProfile = true;
+        } else if (prevPhase == jam::roguelite::RunPhase::Playing &&
+                   run.phase == jam::roguelite::RunPhase::Championship) {
+            profile.recordRoundVictory(run.currentRound + 1);
+            profile.recordChampionship(&toasts);
+            dirtyProfile = true;
+        }
+        if (dirtyProfile) {
+            profile.saveToFile(savePath);
+        }
 
         const auto& human = match.players[0];
+        jam::court::CourtSpec hudCourt = court;
+        if (match.fourPointLineActive) {
+            hudCourt.fourPointLineEnabled = true;
+        }
         const int currentShotValue = jam::court::shotPointValue(
-            human.pos.x, human.pos.y, jam::game::targetHoopForTeam(human.team), court);
+            human.pos.x, human.pos.y, jam::game::targetHoopForTeam(human.team), hudCourt);
 
-        // Render hardwood court, lines, and hoops
-        drawHardwoodCourt(renderer, court);
+        // Render themed court, lines, and hoops
+        drawHardwoodCourt(renderer, court, profile.activeCourtTheme(), match.fourPointLineActive);
         const float leftShake = (match.rimShakeTimer > 0.0f && match.rimShakeSide == jam::court::CourtSide::Left)
                                     ? std::sin(match.rimShakeTimer * 52.0f) * 4.5f
                                     : 0.0f;
@@ -838,10 +1271,13 @@ int main(int argc, char* argv[]) {
                      match.scoreFlashTimer > 0.0f, match.shotClock,
                      match.shotClockViolationTimer > 0.0f, match.buzzerBeaterActive);
         drawRoundClockHud(renderer, run);
+        drawActiveRelicsStrip(renderer, run, 668);
+        drawToastPopups(renderer, toasts);
 
         SDL_RenderPresent(renderer);
     }
 
+    profile.saveToFile(savePath);
     if (controller) SDL_GameControllerClose(controller);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);

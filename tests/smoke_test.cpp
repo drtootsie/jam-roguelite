@@ -1,11 +1,14 @@
 #include "court_physics.hpp"
 #include "gameplay.hpp"
+#include "meta_progression.hpp"
 #include "roguelite.hpp"
 
 #include <array>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <string>
 
 namespace {
 
@@ -856,6 +859,15 @@ void testFourRoundTournamentBracketToMonstarFive() {
             assert(run.phase == RunPhase::RoundVictory);
             assert(run.roundWon[r]);
             run.advanceToNextRound();
+            assert(run.phase == RunPhase::RelicDraft);
+            assert(run.relicChoices[0] != run.relicChoices[1]);
+            assert(run.relicChoices[1] != run.relicChoices[2]);
+            assert(run.relicChoices[0] != run.relicChoices[2]);
+            run.moveRelicSelection(1);
+            const RelicId picked = run.confirmRelicDraft();
+            assert(run.hasRelic(picked));
+            assert(run.ownedRelicCount() == r + 1);
+            assert(run.phase == RunPhase::PreMatch);
         } else {
             assert(run.phase == RunPhase::Championship);
             assert(run.roundWon[3]);
@@ -881,6 +893,236 @@ void testFourRoundTournamentBracketToMonstarFive() {
     assert(otRun.phase == RunPhase::Eliminated);
     otRun.resetRun();
     assert(otRun.phase == RunPhase::Draft);
+}
+
+void testBetweenMatchRelicDraftAndAllFiveRelicEffects() {
+    using namespace jam::game;
+    using namespace jam::roguelite;
+
+    const float dt = 1.0f / 60.0f;
+
+    // 1. Permanent On Fire: starts On Fire and stays On Fire even after opponent scores
+    TournamentRun fireRun{};
+    fireRun.confirmDraft();
+    fireRun.ownedRelics[static_cast<size_t>(RelicId::PermanentOnFire)] = true;
+    MatchState fireMatch{};
+    fireRun.startCurrentMatch(fireMatch);
+    assert(fireMatch.players[0].permanentOnFire);
+    assert(fireMatch.players[0].onFire);
+    assert(fireMatch.players[0].turbo == kDefaultMatchConfig.maxTurbo);
+
+    extinguishStreakById(fireMatch, fireMatch.players[0].id);
+    assert(fireMatch.players[0].onFire); // Cannot be extinguished
+
+    fireMatch.players[0].hasBall = false;
+    fireMatch.players[2].hasBall = true;
+    fireMatch.players[2].pos = {320.0f, 360.0f, 0.0f};
+    fireMatch.players[0].pos = {700.0f, 200.0f, 0.0f};
+    fireMatch.players[1].pos = {700.0f, 520.0f, 0.0f};
+    std::array<PlayerInput, 4> awayShot{};
+    awayShot[2].shootPressed = true;
+    stepMatch(fireMatch, awayShot, dt);
+    awayShot[2] = PlayerInput{};
+    for (int i = 0; i < 120; ++i) {
+        if (stepMatch(fireMatch, awayShot, dt).scored) break;
+    }
+    assert(fireMatch.players[0].onFire);
+
+    // 2. Double Rim Magnet: 2x rim catch radius rescues an off-target shot
+    jam::court::BallState missBall{};
+    jam::court::launchShot(missBall, jam::court::Vec3{960.0f, 360.0f, 48.0f},
+                           jam::court::CourtSide::Right, 0.90f,
+                           jam::court::kDefaultCourt, jam::court::kDefaultPhysics,
+                           jam::court::Vec2{0.0f, 21.0f});
+    bool defaultScored = false;
+    for (int i = 0; i < 120; ++i) {
+        if (jam::court::stepBallPhysics(missBall, dt).scored) {
+            defaultScored = true;
+            break;
+        }
+    }
+    assert(!defaultScored);
+
+    jam::court::BallState magnetBall{};
+    jam::court::launchShot(magnetBall, jam::court::Vec3{960.0f, 360.0f, 48.0f},
+                           jam::court::CourtSide::Right, 0.90f,
+                           jam::court::kDefaultCourt, jam::court::kDefaultPhysics,
+                           jam::court::Vec2{0.0f, 21.0f});
+    magnetBall.rimMagnetScale = 2.0f;
+    bool magnetScored = false;
+    for (int i = 0; i < 120; ++i) {
+        if (jam::court::stepBallPhysics(magnetBall, dt).scored) {
+            magnetScored = true;
+            break;
+        }
+    }
+    assert(magnetScored);
+
+    // 3. Turbo Shove: 0 turbo cost and +50% shove impulse
+    MatchState baseShoveMatch = createDefaultMatch();
+    baseShoveMatch.players[0].hasBall = false;
+    baseShoveMatch.players[0].pos = {500.0f, 360.0f, 0.0f};
+    baseShoveMatch.players[2].pos = {530.0f, 360.0f, 0.0f};
+    std::array<PlayerInput, 4> shoveIn{};
+    shoveIn[0].shoveOrBlockPressed = true;
+    shoveIn[0].turboHeld = true;
+    stepMatch(baseShoveMatch, shoveIn, dt);
+    const float baseShoveVx = baseShoveMatch.players[2].vel.x;
+    assert(baseShoveMatch.players[0].turbo < 100.0f);
+
+    TournamentRun shoveRun{};
+    shoveRun.confirmDraft();
+    shoveRun.ownedRelics[static_cast<size_t>(RelicId::TurboShove)] = true;
+    MatchState relicShoveMatch{};
+    shoveRun.startCurrentMatch(relicShoveMatch);
+    relicShoveMatch.players[0].hasBall = false;
+    relicShoveMatch.players[0].pos = {500.0f, 360.0f, 0.0f};
+    relicShoveMatch.players[2].pos = {530.0f, 360.0f, 0.0f};
+    stepMatch(relicShoveMatch, shoveIn, dt);
+    assert(relicShoveMatch.players[0].turbo == kDefaultMatchConfig.maxTurbo); // 0 cost
+    assert(relicShoveMatch.players[2].vel.x > baseShoveVx * 1.4f);
+
+    // 4. 4-Point Line: deep shot (>395px) scores 4 points when relic is active
+    TournamentRun fourRun{};
+    fourRun.confirmDraft();
+    fourRun.ownedRelics[static_cast<size_t>(RelicId::FourPointLine)] = true;
+    MatchState fourMatch{};
+    fourRun.startCurrentMatch(fourMatch);
+    assert(fourMatch.fourPointLineActive);
+    fourMatch.players[0].pos = {700.0f, 360.0f, 0.0f}; // dist to right hoop (1156,360) = 456 >= 395
+    fourMatch.players[0].hasBall = true;
+    fourMatch.players[2].pos = {500.0f, 180.0f, 0.0f};
+    fourMatch.players[3].pos = {500.0f, 540.0f, 0.0f};
+
+    std::array<PlayerInput, 4> fourIn{};
+    fourIn[0].shootPressed = true;
+    stepMatch(fourMatch, fourIn, dt);
+    fourIn[0] = PlayerInput{};
+    bool fourScored = false;
+    for (int i = 0; i < 120; ++i) {
+        const ActionEvents ev = stepMatch(fourMatch, fourIn, dt);
+        if (ev.scored) {
+            fourScored = true;
+            assert(ev.pointsScored == 4);
+            break;
+        }
+    }
+    assert(fourScored);
+    assert(fourMatch.homeScore == 4);
+
+    // 5. Glass Shatter Stun: shattering glass stuns both opponents for 2.5s
+    TournamentRun stunRun{};
+    stunRun.confirmDraft();
+    stunRun.ownedRelics[static_cast<size_t>(RelicId::GlassShatterStun)] = true;
+    MatchState stunMatch{};
+    stunRun.startCurrentMatch(stunMatch);
+    stunMatch.players[0].pos = {1080.0f, 440.0f, 0.0f};
+    stunMatch.players[0].hasBall = true;
+    stunMatch.players[2].pos = {600.0f, 200.0f, 0.0f};
+    stunMatch.players[3].pos = {600.0f, 520.0f, 0.0f};
+
+    std::array<PlayerInput, 4> dunkIn{};
+    dunkIn[0].shootPressed = true;
+    dunkIn[0].shootHeld = true;
+    dunkIn[0].turboHeld = true;
+    stepMatch(stunMatch, dunkIn, dt);
+    dunkIn[0] = PlayerInput{};
+    bool shatterStunTriggered = false;
+    for (int i = 0; i < 45; ++i) {
+        const ActionEvents ev = stepMatch(stunMatch, dunkIn, dt);
+        if (ev.backboardShattered) {
+            assert(ev.glassShatterStunned);
+            shatterStunTriggered = true;
+            break;
+        }
+    }
+    assert(shatterStunTriggered);
+    assert(stunMatch.players[2].stunTimer >= 2.4f);
+    assert(stunMatch.players[3].stunTimer >= 2.4f);
+}
+
+void testLockerRoomMetaShopAchievementsAndPersistence() {
+    using namespace jam::game;
+    using namespace jam::meta;
+    using namespace jam::roguelite;
+
+    MetaProfile profile{};
+    ToastQueue toasts{};
+    assert(profile.bucks == 0);
+    assert(profile.isCaptainUnlocked(0));
+    assert(!profile.isCaptainUnlocked(4));
+    assert(!profile.isCaptainUnlocked(5));
+    assert(profile.isCourtUnlocked(0));
+    assert(!profile.isCourtUnlocked(1));
+
+    // 1. Trigger gameplay achievements & toast notifications
+    ActionEvents ev{};
+    ev.scored = true;
+    ev.scoringTeam = Team::Home;
+    ev.pointsScored = 3;
+    ev.dunked = false;
+    ev.backboardShattered = true;
+    ev.ignitedOnFire = true;
+    ev.onFirePlayerId = 0;
+    profile.recordMatchEvents(ev, &toasts);
+    assert(profile.isAchievementUnlocked(AchievementId::FirstBucket));
+    assert(profile.isAchievementUnlocked(AchievementId::ShatterKing));
+    assert(profile.isAchievementUnlocked(AchievementId::HeIsOnFire));
+    assert(toasts.hasActive());
+
+    // Land 5 shoves -> Bully Ball achievement
+    for (int i = 0; i < 5; ++i) {
+        ActionEvents shoveEv{};
+        shoveEv.shoved = true;
+        profile.recordMatchEvents(shoveEv, &toasts);
+    }
+    assert(profile.isAchievementUnlocked(AchievementId::BullyBall));
+
+    profile.recordRelicDrafted(&toasts);
+    assert(profile.isAchievementUnlocked(AchievementId::RelicCollector));
+
+    profile.recordChampionship(&toasts);
+    assert(profile.isAchievementUnlocked(AchievementId::MonstarSlayer));
+    assert(profile.bucks >= 350);
+
+    // Tick toast queue down cleanly
+    for (int i = 0; i < 40; ++i) {
+        toasts.update(1.0f);
+    }
+    assert(!toasts.hasActive());
+
+    // 2. Purchase unlockable captain & court in Locker Room Meta-Shop
+    const auto& shattererSpec = kCaptains[4];
+    assert(profile.purchaseCaptain(4, shattererSpec.unlockCost, shattererSpec.name, &toasts));
+    assert(profile.isCaptainUnlocked(4));
+    assert(toasts.hasActive());
+
+    assert(profile.purchaseOrSelectCourt(1, &toasts));
+    assert(profile.isCourtUnlocked(1));
+    assert(profile.selectedCourtIndex == 1);
+    assert(profile.activeCourtTheme().id == CourtThemeId::BlacktopNight);
+
+    // Sync unlocked captains into TournamentRun and verify navigation includes Shatterer
+    TournamentRun run{};
+    run.syncUnlockedCaptains(profile.unlockedCaptains);
+    for (int i = 0; i < 4; ++i) {
+        run.moveDraftSelection(1);
+    }
+    assert(run.selectedCaptainSpec().archetype == CaptainArchetype::Shatterer);
+
+    // 3. File save/load persistence round-trip
+    const std::string testPath = "test_meta_save_tmp.ini";
+    assert(profile.saveToFile(testPath));
+    const MetaProfile loaded = MetaProfile::loadFromFile(testPath);
+    std::remove(testPath.c_str());
+
+    assert(loaded.bucks == profile.bucks);
+    assert(loaded.selectedCourtIndex == 1);
+    assert(loaded.isCaptainUnlocked(4));
+    assert(!loaded.isCaptainUnlocked(5));
+    assert(loaded.isCourtUnlocked(1));
+    assert(loaded.isAchievementUnlocked(AchievementId::MonstarSlayer));
+    assert(loaded.totalChampionships == 1);
 }
 
 } // namespace
@@ -916,5 +1158,7 @@ int main() {
 
     testCaptainArchetypeDraftAndStatEffects();
     testFourRoundTournamentBracketToMonstarFive();
+    testBetweenMatchRelicDraftAndAllFiveRelicEffects();
+    testLockerRoomMetaShopAchievementsAndPersistence();
     return 0;
 }
