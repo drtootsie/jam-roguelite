@@ -1,5 +1,7 @@
 #include "court_physics.hpp"
+#include "gameplay.hpp"
 
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
@@ -220,6 +222,150 @@ void testTwoAndThreePointScoring() {
     }
 }
 
+void testPlayerMovementAndTurboStamina() {
+    using namespace jam::game;
+
+    float ax = 0.12f;
+    float ay = -0.15f;
+    applyStickDeadzone(ax, ay, 0.2f);
+    assert(ax == 0.0f && ay == 0.0f);
+
+    PlayerState p{};
+    p.pos = {400.0f, 360.0f, 0.0f};
+    p.turbo = 100.0f;
+
+    // Normal walk
+    PlayerInput walk{};
+    walk.moveX = 1.0f;
+    applyPlayerMovement(p, walk, 0.5f);
+    assert(std::abs(p.pos.x - (400.0f + kDefaultMatchConfig.walkSpeed * 0.5f)) < 1e-2f);
+    assert(!p.turboActive);
+    assert(p.turbo == 100.0f);
+
+    // Turbo sprint drains stamina and increases speed
+    const float beforeTurboX = p.pos.x;
+    PlayerInput sprint{};
+    sprint.moveX = 1.0f;
+    sprint.turboHeld = true;
+    applyPlayerMovement(p, sprint, 0.5f);
+    assert(p.turboActive);
+    assert(p.pos.x - beforeTurboX > kDefaultMatchConfig.walkSpeed * 0.5f);
+    assert(p.turbo < 100.0f);
+
+    // Releasing turbo regenerates stamina
+    const float drainedTurbo = p.turbo;
+    PlayerInput idle{};
+    applyPlayerMovement(p, idle, 0.5f);
+    assert(!p.turboActive);
+    assert(p.turbo > drainedTurbo);
+}
+
+void testPassAndCatch() {
+    using namespace jam::game;
+
+    MatchState match = createDefaultMatch();
+    match.players[0].pos = {400.0f, 360.0f, 0.0f};
+    match.players[1].pos = {580.0f, 360.0f, 0.0f};
+    match.players[0].hasBall = true;
+    match.players[1].hasBall = false;
+
+    std::array<PlayerInput, 4> inputs{};
+    inputs[0].passOrStealPressed = true;
+    const ActionEvents ev = stepMatch(match, inputs, 1.0f / 60.0f);
+    assert(ev.passed);
+    assert(!match.players[0].hasBall);
+    assert(match.passTargetPlayerId == match.players[1].id);
+
+    inputs[0] = PlayerInput{};
+    for (int i = 0; i < 60; ++i) {
+        stepMatch(match, inputs, 1.0f / 60.0f);
+        if (match.players[1].hasBall) break;
+    }
+    assert(match.players[1].hasBall);
+}
+
+void testStealPossession() {
+    using namespace jam::game;
+
+    MatchState match = createDefaultMatch();
+    match.players[0].hasBall = false;
+    match.players[2].hasBall = true;
+    match.players[0].pos = {500.0f, 360.0f, 0.0f};
+    match.players[2].pos = {530.0f, 360.0f, 0.0f};
+
+    std::array<PlayerInput, 4> inputs{};
+    inputs[0].passOrStealPressed = true;
+    const ActionEvents ev = stepMatch(match, inputs, 1.0f / 60.0f);
+    assert(ev.stolen);
+    assert(match.players[0].hasBall);
+    assert(!match.players[2].hasBall);
+}
+
+void testShoveAndBlock() {
+    using namespace jam::game;
+
+    // Shove jars ball loose and stuns opponent
+    MatchState match = createDefaultMatch();
+    match.players[0].hasBall = false;
+    match.players[2].hasBall = true;
+    match.players[0].pos = {500.0f, 360.0f, 0.0f};
+    match.players[2].pos = {532.0f, 360.0f, 0.0f};
+
+    std::array<PlayerInput, 4> inputs{};
+    inputs[0].shoveOrBlockPressed = true;
+    const ActionEvents shoveEv = stepMatch(match, inputs, 1.0f / 60.0f);
+    assert(shoveEv.shoved);
+    assert(!match.players[2].hasBall);
+    assert(match.players[2].stunTimer > 0.0f);
+
+    // Block swats an in-flight shot
+    MatchState blockMatch = createDefaultMatch();
+    blockMatch.players[0].hasBall = false;
+    blockMatch.players[0].pos = {920.0f, 360.0f, 0.0f};
+    jam::court::launchShot(blockMatch.ball, jam::court::Vec3{900.0f, 360.0f, 48.0f},
+                           jam::court::CourtSide::Right, 0.85f);
+    blockMatch.ball.pos = {930.0f, 360.0f, 95.0f};
+
+    std::array<PlayerInput, 4> blockInputs{};
+    blockInputs[0].shoveOrBlockPressed = true;
+    const ActionEvents blockEv = stepMatch(blockMatch, blockInputs, 1.0f / 60.0f);
+    assert(blockEv.blocked);
+    assert(!blockMatch.ball.inFlight);
+    assert(blockMatch.players[0].vel.z > 0.0f);
+}
+
+void testShootAndScore() {
+    using namespace jam::game;
+
+    MatchState match = createDefaultMatch();
+    match.players[0].pos = {1000.0f, 360.0f, 0.0f};
+    match.players[0].hasBall = true;
+    match.players[2].pos = {700.0f, 200.0f, 0.0f};
+    match.players[3].pos = {700.0f, 520.0f, 0.0f};
+
+    std::array<PlayerInput, 4> inputs{};
+    inputs[0].shootPressed = true;
+    const ActionEvents shotEv = stepMatch(match, inputs, 1.0f / 60.0f);
+    assert(shotEv.shotLaunched);
+    assert(!match.players[0].hasBall);
+    assert(match.ball.inFlight);
+
+    inputs[0] = PlayerInput{};
+    bool scored = false;
+    for (int i = 0; i < 120; ++i) {
+        const ActionEvents ev = stepMatch(match, inputs, 1.0f / 60.0f);
+        if (ev.scored) {
+            scored = true;
+            assert(ev.scoringTeam == Team::Home);
+            assert(ev.pointsScored == 2);
+            break;
+        }
+    }
+    assert(scored);
+    assert(match.homeScore == 2);
+    assert(match.players[2].hasBall);
+}
+
 } // namespace
 
 int main() {
@@ -237,5 +383,11 @@ int main() {
     testBackboardRebound();
     testRimCollision();
     testTwoAndThreePointScoring();
+
+    testPlayerMovementAndTurboStamina();
+    testPassAndCatch();
+    testStealPossession();
+    testShoveAndBlock();
+    testShootAndScore();
     return 0;
 }

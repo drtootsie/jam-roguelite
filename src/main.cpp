@@ -15,8 +15,10 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 #endif
 
 #include "court_physics.hpp"
+#include "gameplay.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 
@@ -217,9 +219,10 @@ void drawDigit(SDL_Renderer* renderer, int digit, int x, int y, int scale) {
     }
 }
 
-void drawScoreHud(SDL_Renderer* renderer, int score, int shotValue, bool madeBasketFlash) {
+void drawScoreHud(SDL_Renderer* renderer, int homeScore, int awayScore,
+                  int shotValue, float turboPct, bool madeBasketFlash) {
     // Top-center scoreboard panel
-    SDL_Rect panel{540, 12, 200, 38};
+    SDL_Rect panel{490, 10, 300, 44};
     SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
     SDL_RenderFillRect(renderer, &panel);
     SDL_SetRenderDrawColor(renderer, madeBasketFlash ? 250 : 148,
@@ -227,19 +230,29 @@ void drawScoreHud(SDL_Renderer* renderer, int score, int shotValue, bool madeBas
                            madeBasketFlash ? 21 : 184, 255);
     SDL_RenderDrawRect(renderer, &panel);
 
-    // Score digits (up to 3 digits)
-    const int hundreds = (score / 100) % 10;
-    const int tens = (score / 10) % 10;
-    const int ones = score % 10;
+    // Home team indicator + score
+    SDL_Rect homeTag{500, 18, 10, 26};
+    SDL_SetRenderDrawColor(renderer, 56, 189, 248, 255);
+    SDL_RenderFillRect(renderer, &homeTag);
+
     SDL_SetRenderDrawColor(renderer, 248, 250, 252, 255);
-    if (score >= 100) {
-        drawDigit(renderer, hundreds, 572, 19, 4);
-    }
-    drawDigit(renderer, tens, 592, 19, 4);
-    drawDigit(renderer, ones, 612, 19, 4);
+    drawDigit(renderer, (homeScore / 10) % 10, 520, 21, 4);
+    drawDigit(renderer, homeScore % 10, 538, 21, 4);
+
+    // Divider dash
+    SDL_Rect dash{564, 30, 10, 4};
+    SDL_RenderFillRect(renderer, &dash);
+
+    // Away score + indicator
+    drawDigit(renderer, (awayScore / 10) % 10, 584, 21, 4);
+    drawDigit(renderer, awayScore % 10, 602, 21, 4);
+
+    SDL_Rect awayTag{626, 18, 10, 26};
+    SDL_SetRenderDrawColor(renderer, 239, 68, 68, 255);
+    SDL_RenderFillRect(renderer, &awayTag);
 
     // Shot value badge (2PT vs 3PT indicator)
-    SDL_Rect badge{660, 18, 64, 26};
+    SDL_Rect badge{650, 18, 42, 26};
     if (shotValue == 3) {
         SDL_SetRenderDrawColor(renderer, 234, 88, 12, 255);
     } else {
@@ -247,7 +260,62 @@ void drawScoreHud(SDL_Renderer* renderer, int score, int shotValue, bool madeBas
     }
     SDL_RenderFillRect(renderer, &badge);
     SDL_SetRenderDrawColor(renderer, 248, 250, 252, 255);
-    drawDigit(renderer, shotValue, 686, 22, 3);
+    drawDigit(renderer, shotValue, 666, 23, 3);
+
+    // Turbo stamina bar
+    SDL_Rect turboBg{704, 22, 74, 18};
+    SDL_SetRenderDrawColor(renderer, 30, 41, 59, 255);
+    SDL_RenderFillRect(renderer, &turboBg);
+    const int fillW = toInt(70.0f * std::clamp(turboPct, 0.0f, 1.0f));
+    if (fillW > 0) {
+        SDL_Rect turboFill{706, 24, fillW, 14};
+        SDL_SetRenderDrawColor(renderer, turboPct > 0.25f ? 249 : 239,
+                               turboPct > 0.25f ? 115 : 68,
+                               turboPct > 0.25f ? 22 : 68, 255);
+        SDL_RenderFillRect(renderer, &turboFill);
+    }
+    SDL_SetRenderDrawColor(renderer, 148, 163, 184, 255);
+    SDL_RenderDrawRect(renderer, &turboBg);
+}
+
+void drawPlayer(SDL_Renderer* renderer, const jam::game::PlayerState& p) {
+    // Floor shadow
+    SDL_SetRenderDrawColor(renderer, 96, 68, 38, 255);
+    drawFilledCircle(renderer, p.pos.x, p.pos.y + 16.0f, 14.0f);
+
+    // Human player ring under feet
+    if (p.isHuman) {
+        SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+        drawCircleOutline(renderer, p.pos.x, p.pos.y + 16.0f, 19.0f, 24);
+    }
+
+    // Steal / Shove action ring
+    if (p.stealAnimTimer > 0.0f) {
+        SDL_SetRenderDrawColor(renderer, 34, 211, 238, 255);
+        drawCircleOutline(renderer, p.pos.x, p.pos.y, 32.0f, 24);
+    } else if (p.shoveAnimTimer > 0.0f) {
+        SDL_SetRenderDrawColor(renderer, 251, 146, 60, 255);
+        drawCircleOutline(renderer, p.pos.x, p.pos.y, 36.0f, 24);
+    }
+
+    const float liftY = p.pos.z * kHeightScale;
+    SDL_Rect body{toInt(p.pos.x - 16.0f), toInt(p.pos.y - 28.0f - liftY), 32, 42};
+    if (p.stunTimer > 0.0f) {
+        SDL_SetRenderDrawColor(renderer, 148, 163, 184, 255);
+    } else if (p.team == jam::game::Team::Home) {
+        if (p.turboActive) {
+            SDL_SetRenderDrawColor(renderer, 249, 115, 22, 255);
+        } else if (p.isHuman) {
+            SDL_SetRenderDrawColor(renderer, 56, 189, 248, 255);
+        } else {
+            SDL_SetRenderDrawColor(renderer, 37, 99, 235, 255);
+        }
+    } else {
+        SDL_SetRenderDrawColor(renderer, p.turboActive ? 245 : 220, p.turboActive ? 158 : 38, 38, 255);
+    }
+    SDL_RenderFillRect(renderer, &body);
+    SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
+    SDL_RenderDrawRect(renderer, &body);
 }
 
 } // namespace
@@ -275,18 +343,11 @@ int main(int argc, char* argv[]) {
     }
 
     const jam::court::CourtSpec& court = jam::court::kDefaultCourt;
-    float px = 320.0f;
-    float py = 360.0f;
-    float facingX = 1.0f;
-    bool hasBall = true;
-    float pickupCooldown = 0.0f;
-    float dribblePhase = 0.0f;
-    int score = 0;
-    float scoreFlashTimer = 0.0f;
-    bool prevShootHeld = false;
+    jam::game::MatchState match = jam::game::createDefaultMatch(court);
 
-    jam::court::BallState ball{};
-    ball.pos = {px + 14.0f, py + 4.0f, 16.0f};
+    bool prevPassHeld = false;
+    bool prevShoveHeld = false;
+    bool prevShootHeld = false;
 
     bool running = true;
     uint64_t last = SDL_GetPerformanceCounter();
@@ -315,110 +376,77 @@ int main(int argc, char* argv[]) {
         }
 
         const uint8_t* keys = SDL_GetKeyboardState(nullptr);
-        float dx = 0.0f;
-        float dy = 0.0f;
-        if (keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT]) dx -= 1.0f;
-        if (keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT]) dx += 1.0f;
-        if (keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP]) dy -= 1.0f;
-        if (keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_DOWN]) dy += 1.0f;
-        bool turbo = keys[SDL_SCANCODE_LSHIFT] != 0;
+        jam::game::PlayerInput humanIn{};
+        if (keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT]) humanIn.moveX -= 1.0f;
+        if (keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT]) humanIn.moveX += 1.0f;
+        if (keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP]) humanIn.moveY -= 1.0f;
+        if (keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_DOWN]) humanIn.moveY += 1.0f;
+        humanIn.turboHeld = keys[SDL_SCANCODE_LSHIFT] != 0;
+
+        bool passHeld = (keys[SDL_SCANCODE_E] != 0) || (keys[SDL_SCANCODE_J] != 0);
+        bool shoveHeld = (keys[SDL_SCANCODE_F] != 0) || (keys[SDL_SCANCODE_K] != 0);
         bool shootHeld = keys[SDL_SCANCODE_SPACE] != 0;
 
         if (controller) {
-            const float ax = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTX) / 32767.0f;
-            const float ay = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTY) / 32767.0f;
-            if (std::fabs(ax) > 0.2f) dx = ax;
-            if (std::fabs(ay) > 0.2f) dy = ay;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_LEFT)) dx = -1.0f;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) dx = 1.0f;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_UP)) dy = -1.0f;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_DOWN)) dy = 1.0f;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) turbo = true;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_A)) shootHeld = true;
+            float ax = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTX) / 32767.0f;
+            float ay = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTY) / 32767.0f;
+            jam::game::applyStickDeadzone(ax, ay, 0.2f);
+            if (ax != 0.0f) humanIn.moveX = ax;
+            if (ay != 0.0f) humanIn.moveY = ay;
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_LEFT)) humanIn.moveX = -1.0f;
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) humanIn.moveX = 1.0f;
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_UP)) humanIn.moveY = -1.0f;
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_DOWN)) humanIn.moveY = 1.0f;
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) humanIn.turboHeld = true;
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_A)) passHeld = true;
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_B)) shoveHeld = true;
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_X)) shootHeld = true;
         }
 
-        const float len = std::hypot(dx, dy);
-        if (len > 1.0f) {
-            dx /= len;
-            dy /= len;
-        }
-        if (std::fabs(dx) > 0.1f) {
-            facingX = (dx > 0.0f) ? 1.0f : -1.0f;
-        }
-
-        const float speed = turbo ? 460.0f : 300.0f;
-        px += dx * speed * dt;
-        py += dy * speed * dt;
-        jam::court::clampToCourt(px, py, 18.0f, court);
-
-        const jam::court::CourtSide targetHoop =
-            (px >= court.center.x) ? jam::court::CourtSide::Right : jam::court::CourtSide::Left;
-        const int currentShotValue = jam::court::shotPointValue(px, py, targetHoop, court);
-
-        const bool shootPressed = shootHeld && !prevShootHeld;
+        humanIn.passOrStealPressed = passHeld && !prevPassHeld;
+        humanIn.shoveOrBlockPressed = shoveHeld && !prevShoveHeld;
+        humanIn.shootPressed = shootHeld && !prevShootHeld;
+        prevPassHeld = passHeld;
+        prevShoveHeld = shoveHeld;
         prevShootHeld = shootHeld;
 
-        if (pickupCooldown > 0.0f) {
-            pickupCooldown = std::max(0.0f, pickupCooldown - dt);
-        }
-        if (scoreFlashTimer > 0.0f) {
-            scoreFlashTimer = std::max(0.0f, scoreFlashTimer - dt);
-        }
-
-        if (shootPressed && hasBall) {
-            hasBall = false;
-            pickupCooldown = 0.35f;
-            jam::court::launchShot(ball, jam::court::Vec3{px, py, 48.0f}, targetHoop, 0.85f, court);
+        std::array<jam::game::PlayerInput, 4> inputs{};
+        inputs[0] = humanIn;
+        for (int i = 1; i < 4; ++i) {
+            inputs[i] = jam::game::computeAiInput(match, i, court);
         }
 
-        if (hasBall) {
-            dribblePhase += dt * (len > 0.1f ? 14.0f : 7.0f);
-            const float dribbleZ = 10.0f + std::fabs(std::sin(dribblePhase)) * 18.0f;
-            ball.pos = {px + facingX * 16.0f, py + 4.0f, dribbleZ};
-            ball.vel = {0.0f, 0.0f, 0.0f};
-            ball.inFlight = false;
-        } else {
-            const jam::court::StepResult res = jam::court::stepBallPhysics(ball, dt, court);
-            if (res.scored) {
-                score += res.pointsScored;
-                scoreFlashTimer = 1.25f;
-            }
-            if (pickupCooldown <= 0.0f && ball.pos.z <= 42.0f &&
-                std::hypot(ball.pos.x - px, ball.pos.y - py) < 28.0f) {
-                hasBall = true;
-                ball.inFlight = false;
-                ball.vel = {0.0f, 0.0f, 0.0f};
-            }
-        }
+        jam::game::stepMatch(match, inputs, dt, court);
+
+        const auto& human = match.players[0];
+        const int currentShotValue = jam::court::shotPointValue(
+            human.pos.x, human.pos.y, jam::game::targetHoopForTeam(human.team), court);
 
         // Render hardwood court, lines, and hoops
         drawHardwoodCourt(renderer, court);
         drawHoop(renderer, court, jam::court::CourtSide::Left);
         drawHoop(renderer, court, jam::court::CourtSide::Right);
 
-        // Player shadow + body
-        SDL_SetRenderDrawColor(renderer, 96, 68, 38, 255);
-        drawFilledCircle(renderer, px, py + 16.0f, 14.0f);
-
-        SDL_Rect playerRect{toInt(px - 16.0f), toInt(py - 28.0f), 32, 42};
-        SDL_SetRenderDrawColor(renderer, turbo ? 249 : 56, turbo ? 115 : 189, turbo ? 22 : 248, 255);
-        SDL_RenderFillRect(renderer, &playerRect);
-        SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
-        SDL_RenderDrawRect(renderer, &playerRect);
+        // Players
+        for (const auto& p : match.players) {
+            drawPlayer(renderer, p);
+        }
 
         // Ball floor shadow (shrinks as ball rises)
-        const float shadowRadius = std::max(4.0f, ball.radius - ball.pos.z * 0.03f);
+        const float shadowRadius = std::max(4.0f, match.ball.radius - match.ball.pos.z * 0.03f);
         SDL_SetRenderDrawColor(renderer, 88, 62, 34, 255);
-        drawFilledCircle(renderer, ball.pos.x, ball.pos.y, shadowRadius);
+        drawFilledCircle(renderer, match.ball.pos.x, match.ball.pos.y, shadowRadius);
 
         // Ball elevated by 2.5D height
-        const float ballScreenY = ball.pos.y - ball.pos.z * kHeightScale;
+        const float ballScreenY = match.ball.pos.y - match.ball.pos.z * kHeightScale;
         SDL_SetRenderDrawColor(renderer, 234, 88, 12, 255);
-        drawFilledCircle(renderer, ball.pos.x, ballScreenY, ball.radius);
+        drawFilledCircle(renderer, match.ball.pos.x, ballScreenY, match.ball.radius);
         SDL_SetRenderDrawColor(renderer, 124, 45, 18, 255);
-        drawCircleOutline(renderer, ball.pos.x, ballScreenY, ball.radius, 20);
+        drawCircleOutline(renderer, match.ball.pos.x, ballScreenY, match.ball.radius, 20);
 
-        drawScoreHud(renderer, score, currentShotValue, scoreFlashTimer > 0.0f);
+        drawScoreHud(renderer, match.homeScore, match.awayScore, currentShotValue,
+                     human.turbo / jam::game::kDefaultMatchConfig.maxTurbo,
+                     match.scoreFlashTimer > 0.0f);
 
         SDL_RenderPresent(renderer);
     }
