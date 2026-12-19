@@ -154,9 +154,9 @@ void drawHardwoodCourt(SDL_Renderer* renderer, const jam::court::CourtSpec& cour
 }
 
 void drawHoop(SDL_Renderer* renderer, const jam::court::CourtSpec& court,
-              jam::court::CourtSide side) {
+              jam::court::CourtSide side, bool shattered, float rimShakeOffset, float shatterTimer) {
     const auto& hoop = court.hoop(side);
-    const float rimScreenY = hoop.center.y - hoop.center.z * kHeightScale;
+    const float rimScreenY = hoop.center.y - hoop.center.z * kHeightScale + rimShakeOffset;
     const float boardTopY = hoop.center.y - hoop.backboardHalfWidth * 0.45f - hoop.backboardTopZ * kHeightScale;
     const float boardBottomY = hoop.center.y + hoop.backboardHalfWidth * 0.45f - hoop.backboardBottomZ * kHeightScale;
 
@@ -170,15 +170,31 @@ void drawHoop(SDL_Renderer* renderer, const jam::court::CourtSpec& court,
     SDL_RenderDrawLine(renderer, toInt(baselineX), toInt(hoop.center.y),
                        toInt(hoop.backboardX), toInt(rimScreenY));
 
-    // Backboard
+    // Backboard (intact or shattered glass)
     const int boardX = toInt(hoop.backboardX) - 3;
     const int boardY = toInt(boardTopY);
     const int boardH = std::max(12, toInt(boardBottomY - boardTopY));
     SDL_Rect boardRect{boardX, boardY, 6, boardH};
-    SDL_SetRenderDrawColor(renderer, 226, 232, 240, 255);
-    SDL_RenderFillRect(renderer, &boardRect);
-    SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
-    SDL_RenderDrawRect(renderer, &boardRect);
+    if (!shattered) {
+        SDL_SetRenderDrawColor(renderer, 226, 232, 240, 255);
+        SDL_RenderFillRect(renderer, &boardRect);
+        SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
+        SDL_RenderDrawRect(renderer, &boardRect);
+    } else {
+        // Shattered frame + falling glass shards
+        SDL_SetRenderDrawColor(renderer, 148, 163, 184, 255);
+        SDL_RenderDrawRect(renderer, &boardRect);
+        const float elapsed = std::max(0.0f, jam::game::kDefaultMatchConfig.shatterDuration - shatterTimer);
+        SDL_SetRenderDrawColor(renderer, 186, 230, 253, 255);
+        for (int s = 0; s < 10; ++s) {
+            const float dirX = (side == jam::court::CourtSide::Right) ? -1.0f : 1.0f;
+            const float sx = hoop.backboardX + dirX * (8.0f + static_cast<float>((s * 17) % 34)) +
+                             static_cast<float>((s % 3) - 1) * elapsed * 24.0f;
+            const float sy = boardTopY + static_cast<float>((s * 9) % boardH) + elapsed * (55.0f + static_cast<float>(s * 7));
+            SDL_Rect shard{toInt(sx), toInt(sy), 4, 4};
+            SDL_RenderFillRect(renderer, &shard);
+        }
+    }
 
     // Net lines
     SDL_SetRenderDrawColor(renderer, 241, 245, 249, 255);
@@ -318,6 +334,47 @@ void drawPlayer(SDL_Renderer* renderer, const jam::game::PlayerState& p) {
     SDL_RenderDrawRect(renderer, &body);
 }
 
+void drawShotTimingMeter(SDL_Renderer* renderer, const jam::game::PlayerState& p) {
+    if (!p.shotCharging && p.shotFeedbackTimer <= 0.0f) return;
+
+    const auto& cfg = jam::game::kDefaultMatchConfig;
+    const float liftY = p.pos.z * kHeightScale;
+    const int barW = 54;
+    const int barH = 9;
+    const int barX = toInt(p.pos.x - barW * 0.5f);
+    const int barY = toInt(p.pos.y - 44.0f - liftY);
+
+    SDL_Rect bg{barX, barY, barW, barH};
+    SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
+    SDL_RenderFillRect(renderer, &bg);
+
+    // Green sweet-spot zone
+    const int greenX = barX + toInt(cfg.greenWindowMin * static_cast<float>(barW));
+    const int greenW = std::max(4, toInt((cfg.greenWindowMax - cfg.greenWindowMin) * static_cast<float>(barW)));
+    SDL_Rect greenZone{greenX, barY + 1, greenW, barH - 2};
+    SDL_SetRenderDrawColor(renderer, 34, 197, 94, 255);
+    SDL_RenderFillRect(renderer, &greenZone);
+
+    const float meter = p.shotCharging
+                            ? std::clamp(p.shotChargeTime / std::max(0.01f, cfg.maxShotChargeTime), 0.0f, 1.0f)
+                            : p.lastShotMeter;
+    const int fillW = toInt(meter * static_cast<float>(barW - 2));
+    if (fillW > 0) {
+        SDL_Rect fill{barX + 1, barY + 2, fillW, barH - 4};
+        if (p.shotCharging) {
+            SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+        } else if (p.lastShotTiming == jam::game::ShotTimingResult::Green) {
+            SDL_SetRenderDrawColor(renderer, 74, 222, 128, 255);
+        } else {
+            SDL_SetRenderDrawColor(renderer, 239, 68, 68, 255);
+        }
+        SDL_RenderFillRect(renderer, &fill);
+    }
+
+    SDL_SetRenderDrawColor(renderer, 226, 232, 240, 255);
+    SDL_RenderDrawRect(renderer, &bg);
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -348,6 +405,7 @@ int main(int argc, char* argv[]) {
     bool prevPassHeld = false;
     bool prevShoveHeld = false;
     bool prevShootHeld = false;
+    bool prevAlleyOopHeld = false;
 
     bool running = true;
     uint64_t last = SDL_GetPerformanceCounter();
@@ -386,6 +444,7 @@ int main(int argc, char* argv[]) {
         bool passHeld = (keys[SDL_SCANCODE_E] != 0) || (keys[SDL_SCANCODE_J] != 0);
         bool shoveHeld = (keys[SDL_SCANCODE_F] != 0) || (keys[SDL_SCANCODE_K] != 0);
         bool shootHeld = keys[SDL_SCANCODE_SPACE] != 0;
+        bool alleyOopHeld = (keys[SDL_SCANCODE_Q] != 0) || (keys[SDL_SCANCODE_L] != 0);
 
         if (controller) {
             float ax = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTX) / 32767.0f;
@@ -401,14 +460,18 @@ int main(int argc, char* argv[]) {
             if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_A)) passHeld = true;
             if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_B)) shoveHeld = true;
             if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_X)) shootHeld = true;
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_Y)) alleyOopHeld = true;
         }
 
         humanIn.passOrStealPressed = passHeld && !prevPassHeld;
         humanIn.shoveOrBlockPressed = shoveHeld && !prevShoveHeld;
         humanIn.shootPressed = shootHeld && !prevShootHeld;
+        humanIn.shootHeld = shootHeld;
+        humanIn.alleyOopPressed = alleyOopHeld && !prevAlleyOopHeld;
         prevPassHeld = passHeld;
         prevShoveHeld = shoveHeld;
         prevShootHeld = shootHeld;
+        prevAlleyOopHeld = alleyOopHeld;
 
         std::array<jam::game::PlayerInput, 4> inputs{};
         inputs[0] = humanIn;
@@ -424,13 +487,22 @@ int main(int argc, char* argv[]) {
 
         // Render hardwood court, lines, and hoops
         drawHardwoodCourt(renderer, court);
-        drawHoop(renderer, court, jam::court::CourtSide::Left);
-        drawHoop(renderer, court, jam::court::CourtSide::Right);
+        const float leftShake = (match.rimShakeTimer > 0.0f && match.rimShakeSide == jam::court::CourtSide::Left)
+                                    ? std::sin(match.rimShakeTimer * 52.0f) * 4.5f
+                                    : 0.0f;
+        const float rightShake = (match.rimShakeTimer > 0.0f && match.rimShakeSide == jam::court::CourtSide::Right)
+                                     ? std::sin(match.rimShakeTimer * 52.0f) * 4.5f
+                                     : 0.0f;
+        drawHoop(renderer, court, jam::court::CourtSide::Left,
+                 match.backboardShattered[0], leftShake, match.backboardShatterTimer[0]);
+        drawHoop(renderer, court, jam::court::CourtSide::Right,
+                 match.backboardShattered[1], rightShake, match.backboardShatterTimer[1]);
 
-        // Players
+        // Players & shot timing meter
         for (const auto& p : match.players) {
             drawPlayer(renderer, p);
         }
+        drawShotTimingMeter(renderer, human);
 
         // Ball floor shadow (shrinks as ball rises)
         const float shadowRadius = std::max(4.0f, match.ball.radius - match.ball.pos.z * 0.03f);

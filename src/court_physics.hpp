@@ -187,13 +187,14 @@ struct StepResult {
 inline void launchShot(BallState& ball, const Vec3& origin, CourtSide targetHoop,
                        float flightTime = 0.85f,
                        const CourtSpec& court = kDefaultCourt,
-                       const PhysicsConfig& cfg = kDefaultPhysics) noexcept {
+                       const PhysicsConfig& cfg = kDefaultPhysics,
+                       Vec2 targetOffset = Vec2{0.0f, 0.0f}) noexcept {
     const HoopSpec& hoop = court.hoop(targetHoop);
     const float t = std::max(flightTime, 0.1f);
 
     ball.pos = origin;
-    ball.vel.x = (hoop.center.x - origin.x) / t;
-    ball.vel.y = (hoop.center.y - origin.y) / t;
+    ball.vel.x = (hoop.center.x + targetOffset.x - origin.x) / t;
+    ball.vel.y = (hoop.center.y + targetOffset.y - origin.y) / t;
     ball.vel.z = (hoop.center.z - origin.z + 0.5f * cfg.gravity * t * t) / t;
 
     ball.inFlight = true;
