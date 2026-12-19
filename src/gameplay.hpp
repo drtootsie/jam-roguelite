@@ -100,6 +100,13 @@ struct PlayerState {
     uint8_t jerseyR = 37;
     uint8_t jerseyG = 99;
     uint8_t jerseyB = 235;
+
+    // Wave 5: Relic modifiers
+    bool permanentOnFire = false;
+    float rimMagnetScale = 1.0f;
+    bool turboShoveRelic = false;
+    bool fourPointLineRelic = false;
+    bool glassShatterStunRelic = false;
 };
 
 struct MatchConfig {
@@ -178,6 +185,7 @@ struct ActionEvents {
     bool shotClockViolation = false;
     bool goaltendingBlocked = false;
     bool buzzerBeaterSlowMo = false;
+    bool glassShatterStunned = false;
     ShotTimingResult shotTiming = ShotTimingResult::None;
     Team scoringTeam = Team::Home;
     int pointsScored = 0;
@@ -208,6 +216,9 @@ struct MatchState {
     float shotClockViolationTimer = 0.0f;
     bool buzzerBeaterActive = false;
     float timeScale = 1.0f;
+
+    // Wave 5: Relic match-level flags
+    bool fourPointLineActive = false;
 };
 
 inline jam::court::CourtSide targetHoopForTeam(Team team) noexcept {
@@ -267,7 +278,9 @@ inline void extinguishStreakById(MatchState& state, int playerId) noexcept {
     const int idx = findPlayerIndexById(state, playerId);
     if (idx >= 0) {
         state.players[idx].consecutiveBuckets = 0;
-        state.players[idx].onFire = false;
+        if (!state.players[idx].permanentOnFire) {
+            state.players[idx].onFire = false;
+        }
     }
 }
 
@@ -287,7 +300,9 @@ inline void recordScoreForPlayer(MatchState& state, int scorerIdx, ActionEvents&
     for (auto& p : state.players) {
         if (p.team != scorer.team) {
             p.consecutiveBuckets = 0;
-            p.onFire = false;
+            if (!p.permanentOnFire) {
+                p.onFire = false;
+            }
         }
     }
 }
@@ -331,9 +346,16 @@ inline void resetPossessionForTeam(MatchState& state, Team inboundTeam,
     state.timeScale = 1.0f;
     state.ball.inFlight = false;
     state.ball.scoredThisShot = false;
+    state.ball.rimMagnetScale = 1.0f;
     state.ball.vel = {0.0f, 0.0f, 0.0f};
     state.ball.pos = {state.players[inboundIdx].pos.x + state.players[inboundIdx].facing.x * 16.0f,
                       state.players[inboundIdx].pos.y + 4.0f, 16.0f};
+    for (auto& p : state.players) {
+        if (p.permanentOnFire) {
+            p.onFire = true;
+            p.turbo = cfg.maxTurbo;
+        }
+    }
 }
 
 inline void resetPossessionAfterScore(MatchState& state, Team scoringTeam,
@@ -551,8 +573,11 @@ inline void executeShoveOrBlock(MatchState& state, int actorIdx, bool turboHeld,
     }
 
     float impulse = cfg.shoveImpulse;
-    if (turboHeld && (actor.onFire || actor.turbo >= cfg.turboShoveCost)) {
-        if (!actor.onFire) {
+    if (actor.turboShoveRelic) {
+        impulse *= 1.50f;
+    }
+    if (turboHeld && (actor.onFire || actor.turboShoveRelic || actor.turbo >= cfg.turboShoveCost)) {
+        if (!actor.onFire && !actor.turboShoveRelic) {
             actor.turbo -= cfg.turboShoveCost;
         }
         impulse *= 1.35f;
@@ -560,7 +585,7 @@ inline void executeShoveOrBlock(MatchState& state, int actorIdx, bool turboHeld,
 
     target.vel.x = dx * impulse;
     target.vel.y = dy * impulse;
-    target.stunTimer = cfg.shoveStunDuration;
+    target.stunTimer = cfg.shoveStunDuration * (actor.turboShoveRelic ? 1.30f : 1.0f);
     target.pickupCooldown = 0.65f;
 
     if (target.hasBall) {
@@ -710,9 +735,18 @@ inline bool executeTimedShot(MatchState& state, int shooterIdx, ShotTimingResult
     state.passTargetPlayerId = -1;
     state.lastShooterId = shooter.id;
     state.alleyOopActive = false;
+    jam::court::CourtSpec shotCourt = court;
+    if (state.fourPointLineActive || shooter.fourPointLineRelic) {
+        shotCourt.fourPointLineEnabled = true;
+    }
+    const auto& hoop = shotCourt.hoop(targetHoop);
+    const float shotDist = std::hypot(hoop.center.x - shooter.pos.x, hoop.center.y - shooter.pos.y);
+    const float halfG = std::max(1.0f, jam::court::kDefaultPhysics.gravity * 0.5f);
+    const float flightTime = std::clamp(std::sqrt((72.0f + 1.90f * shotDist) / halfG), 0.95f, 1.65f);
     jam::court::launchShot(state.ball,
                            jam::court::Vec3{shooter.pos.x, shooter.pos.y, 48.0f + shooter.pos.z},
-                           targetHoop, 1.02f, court, jam::court::kDefaultPhysics, offset);
+                           targetHoop, flightTime, shotCourt, jam::court::kDefaultPhysics, offset);
+    state.ball.rimMagnetScale = shooter.rimMagnetScale;
     return true;
 }
 
@@ -1020,9 +1054,19 @@ inline ActionEvents stepMatch(MatchState& state, const std::array<PlayerInput, 4
                 events.backboardShattered = true;
             }
 
+            const bool triggerShatterStun = shatterGlass && dunker.glassShatterStunRelic;
             recordScoreForPlayer(state, i, events, cfg);
             const Team inboundTeam = (scoringTeam == Team::Home) ? Team::Away : Team::Home;
             resetPossessionForTeam(state, inboundTeam, court, cfg);
+            if (triggerShatterStun) {
+                for (auto& opp : state.players) {
+                    if (opp.team != scoringTeam) {
+                        opp.stunTimer = 2.50f;
+                        opp.pickupCooldown = 0.75f;
+                    }
+                }
+                events.glassShatterStunned = true;
+            }
             return events;
         }
     }
@@ -1042,7 +1086,11 @@ inline ActionEvents stepMatch(MatchState& state, const std::array<PlayerInput, 4
             state.ball.inFlight = false;
         }
     } else {
-        const jam::court::StepResult res = jam::court::stepBallPhysics(state.ball, simDt, court);
+        jam::court::CourtSpec effCourt = court;
+        if (state.fourPointLineActive) {
+            effCourt.fourPointLineEnabled = true;
+        }
+        const jam::court::StepResult res = jam::court::stepBallPhysics(state.ball, simDt, effCourt);
         if (res.hitRim && !state.buzzerBeaterActive && !res.scored) {
             state.shotClock = cfg.shotClockDuration;
         }

@@ -12,7 +12,9 @@ enum class CaptainArchetype {
     Skywalker,
     Deadeye,
     Lockdown,
-    FloorGeneral
+    FloorGeneral,
+    Shatterer,
+    MonstarAce
 };
 
 struct CaptainSpec {
@@ -33,16 +35,19 @@ struct CaptainSpec {
     uint8_t jerseyR;
     uint8_t jerseyG;
     uint8_t jerseyB;
+    int unlockCost;
+    bool unlockedByDefault;
 };
 
-inline constexpr std::array<CaptainSpec, 4> kCaptains{{
+inline constexpr std::array<CaptainSpec, 6> kCaptains{{
     {
         CaptainArchetype::Skywalker,
         "SKYWALKER",
         "DUNKER",
         "+48 DUNK RANGE  +6% SPD",
         1.06f, 48.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 20.0f, 1.10f,
-        56, 189, 248
+        56, 189, 248,
+        0, true
     },
     {
         CaptainArchetype::Deadeye,
@@ -50,7 +55,8 @@ inline constexpr std::array<CaptainSpec, 4> kCaptains{{
         "3PT",
         "+10% GREEN  -55% MISS",
         0.98f, 0.0f, 0.10f, 0.45f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.00f,
-        250, 204, 21
+        250, 204, 21,
+        0, true
     },
     {
         CaptainArchetype::Lockdown,
@@ -58,7 +64,8 @@ inline constexpr std::array<CaptainSpec, 4> kCaptains{{
         "DEFENDER",
         "+18 STEAL/SHOVE/BLK",
         1.04f, 0.0f, 0.0f, 1.0f, 18.0f, 18.0f, 18.0f, 1.0f, 0.0f, 1.05f,
-        34, 197, 94
+        34, 197, 94,
+        0, true
     },
     {
         CaptainArchetype::FloorGeneral,
@@ -66,7 +73,26 @@ inline constexpr std::array<CaptainSpec, 4> kCaptains{{
         "PLAYMAKER",
         "+12% SPD  +25% PASS  +90 OOP",
         1.12f, 0.0f, 0.02f, 0.90f, 6.0f, 0.0f, 0.0f, 1.25f, 90.0f, 1.35f,
-        168, 85, 247
+        168, 85, 247,
+        0, true
+    },
+    {
+        CaptainArchetype::Shatterer,
+        "SHATTERER",
+        "ENFORCER",
+        "+24 SHV/BLK  +24 DUNK",
+        1.05f, 24.0f, 0.0f, 1.0f, 8.0f, 24.0f, 24.0f, 1.0f, 15.0f, 1.15f,
+        239, 68, 68,
+        150, false
+    },
+    {
+        CaptainArchetype::MonstarAce,
+        "MONSTAR ACE",
+        "LEGEND",
+        "+10% SPD  +8% GRN  +30 DUNK",
+        1.10f, 30.0f, 0.08f, 0.65f, 10.0f, 10.0f, 12.0f, 1.15f, 40.0f, 1.25f,
+        192, 38, 211,
+        300, false
     }
 }};
 
@@ -167,8 +193,74 @@ inline constexpr std::array<TournamentRoundSpec, 4> kTournamentBracket{{
     }
 }};
 
+enum class RelicId {
+    PermanentOnFire = 0,
+    DoubleRimMagnet = 1,
+    TurboShove = 2,
+    FourPointLine = 3,
+    GlassShatterStun = 4
+};
+
+struct RelicSpec {
+    RelicId id;
+    const char* name;
+    const char* shortTag;
+    const char* description;
+    uint8_t r;
+    uint8_t g;
+    uint8_t b;
+};
+
+inline constexpr std::array<RelicSpec, 5> kRelics{{
+    {
+        RelicId::PermanentOnFire,
+        "PERMANENT ON FIRE",
+        "FIRE",
+        "START & STAY ON FIRE ALL MATCH",
+        249, 115, 22
+    },
+    {
+        RelicId::DoubleRimMagnet,
+        "DOUBLE RIM MAGNET",
+        "MAGNET",
+        "2X RIM CATCH RADIUS ON SHOTS",
+        56, 189, 248
+    },
+    {
+        RelicId::TurboShove,
+        "TURBO SHOVE",
+        "SHOVE+",
+        "SHOVES COST 0 TURBO & +50% FORCE",
+        239, 68, 68
+    },
+    {
+        RelicId::FourPointLine,
+        "4-POINT LINE",
+        "4PT",
+        "DEEP SHOTS BEYOND 395PX SCORE 4",
+        168, 85, 247
+    },
+    {
+        RelicId::GlassShatterStun,
+        "GLASS SHATTER STUN",
+        "SHATTER",
+        "SHATTERING GLASS STUNS FOES 2.5S",
+        34, 211, 238
+    }
+}};
+
+inline constexpr const RelicSpec& getRelicSpec(RelicId id) noexcept {
+    const int idx = static_cast<int>(id);
+    if (idx >= 0 && idx < static_cast<int>(kRelics.size())) {
+        return kRelics[static_cast<size_t>(idx)];
+    }
+    return kRelics[0];
+}
+
 enum class RunPhase {
     Draft,
+    LockerRoom,
+    RelicDraft,
     PreMatch,
     Playing,
     RoundVictory,
@@ -187,29 +279,145 @@ struct TournamentRun {
     float matchClock = kTournamentBracket[0].matchDurationSec;
     bool overtime = false;
 
+    std::array<bool, 6> unlockedCaptains{true, true, true, true, false, false};
+    std::array<bool, 5> ownedRelics{false, false, false, false, false};
+    std::array<RelicId, 3> relicChoices{
+        RelicId::PermanentOnFire,
+        RelicId::DoubleRimMagnet,
+        RelicId::TurboShove
+    };
+    int selectedRelicIndex = 0;
+    uint32_t relicSeed = 1337u;
+
     const CaptainSpec& selectedCaptainSpec() const noexcept {
-        return kCaptains[std::clamp(selectedCaptainIndex, 0, 3)];
+        return kCaptains[std::clamp(selectedCaptainIndex, 0, static_cast<int>(kCaptains.size()) - 1)];
     }
 
     const TournamentRoundSpec& currentRoundSpec() const noexcept {
         return kTournamentBracket[std::clamp(currentRound, 0, 3)];
     }
 
+    bool hasRelic(RelicId id) const noexcept {
+        const int idx = static_cast<int>(id);
+        if (idx < 0 || idx >= static_cast<int>(ownedRelics.size())) return false;
+        return ownedRelics[static_cast<size_t>(idx)];
+    }
+
+    int ownedRelicCount() const noexcept {
+        int count = 0;
+        for (bool owned : ownedRelics) {
+            if (owned) ++count;
+        }
+        return count;
+    }
+
+    void syncUnlockedCaptains(const std::array<bool, 6>& unlocked) noexcept {
+        unlockedCaptains = unlocked;
+        unlockedCaptains[0] = true;
+        if (!unlockedCaptains[std::clamp(selectedCaptainIndex, 0, static_cast<int>(kCaptains.size()) - 1)]) {
+            selectedCaptainIndex = 0;
+        }
+    }
+
     void moveDraftSelection(int delta) noexcept {
-        if (phase != RunPhase::Draft) return;
-        selectedCaptainIndex = (selectedCaptainIndex + delta + 4) % 4;
+        if (phase != RunPhase::Draft || delta == 0) return;
+        const int total = static_cast<int>(kCaptains.size());
+        const int step = (delta > 0) ? 1 : -1;
+        int idx = std::clamp(selectedCaptainIndex, 0, total - 1);
+        for (int tries = 0; tries < total; ++tries) {
+            idx = (idx + step + total) % total;
+            if (unlockedCaptains[static_cast<size_t>(idx)]) {
+                selectedCaptainIndex = idx;
+                return;
+            }
+        }
     }
 
     void confirmDraft() noexcept {
         if (phase != RunPhase::Draft) return;
+        if (!unlockedCaptains[std::clamp(selectedCaptainIndex, 0, static_cast<int>(kCaptains.size()) - 1)]) {
+            return;
+        }
         captain = selectedCaptainSpec().archetype;
         currentRound = 0;
         roundWon = {false, false, false, false};
         homeScores = {0, 0, 0, 0};
         awayScores = {0, 0, 0, 0};
+        ownedRelics = {false, false, false, false, false};
+        selectedRelicIndex = 0;
         matchClock = kTournamentBracket[0].matchDurationSec;
         overtime = false;
         phase = RunPhase::PreMatch;
+    }
+
+    void generateRelicChoices() noexcept {
+        std::array<RelicId, 5> pool{};
+        int poolCount = 0;
+        for (int i = 0; i < static_cast<int>(kRelics.size()); ++i) {
+            if (!ownedRelics[static_cast<size_t>(i)]) {
+                pool[static_cast<size_t>(poolCount++)] = kRelics[static_cast<size_t>(i)].id;
+            }
+        }
+        if (poolCount == 0) {
+            relicChoices = {RelicId::PermanentOnFire, RelicId::DoubleRimMagnet, RelicId::TurboShove};
+            selectedRelicIndex = 0;
+            return;
+        }
+
+        // Deterministic Fisher-Yates shuffle using LCG on relicSeed
+        uint32_t rng = relicSeed ^ (static_cast<uint32_t>(currentRound + 1) * 2654435761u);
+        for (int i = poolCount - 1; i > 0; --i) {
+            rng = rng * 1664525u + 1013904223u;
+            const int j = static_cast<int>((rng >> 16) % static_cast<uint32_t>(i + 1));
+            std::swap(pool[static_cast<size_t>(i)], pool[static_cast<size_t>(j)]);
+        }
+
+        for (int k = 0; k < 3; ++k) {
+            relicChoices[static_cast<size_t>(k)] = pool[static_cast<size_t>(k % poolCount)];
+        }
+        selectedRelicIndex = 0;
+    }
+
+    void moveRelicSelection(int delta) noexcept {
+        if (phase != RunPhase::RelicDraft) return;
+        selectedRelicIndex = (selectedRelicIndex + delta + 3) % 3;
+    }
+
+    RelicId confirmRelicDraft() noexcept {
+        const RelicId chosen = relicChoices[std::clamp(selectedRelicIndex, 0, 2)];
+        if (phase != RunPhase::RelicDraft) {
+            return chosen;
+        }
+        ownedRelics[static_cast<size_t>(chosen)] = true;
+        if (currentRound < 3) {
+            ++currentRound;
+        }
+        matchClock = currentRoundSpec().matchDurationSec;
+        overtime = false;
+        phase = RunPhase::PreMatch;
+        return chosen;
+    }
+
+    void applyRelicsToMatch(jam::game::MatchState& match) const noexcept {
+        const bool permFire = hasRelic(RelicId::PermanentOnFire);
+        const bool doubleMagnet = hasRelic(RelicId::DoubleRimMagnet);
+        const bool turboShove = hasRelic(RelicId::TurboShove);
+        const bool fourPoint = hasRelic(RelicId::FourPointLine);
+        const bool shatterStun = hasRelic(RelicId::GlassShatterStun);
+
+        match.fourPointLineActive = fourPoint;
+        for (int idx : {0, 1}) {
+            auto& p = match.players[static_cast<size_t>(idx)];
+            p.permanentOnFire = permFire;
+            if (permFire) {
+                p.onFire = true;
+                p.turbo = jam::game::kDefaultMatchConfig.maxTurbo;
+            }
+            p.rimMagnetScale = doubleMagnet ? 2.0f : 1.0f;
+            p.turboShoveRelic = turboShove;
+            p.fourPointLineRelic = fourPoint;
+            p.glassShatterStunRelic = shatterStun;
+        }
     }
 
     void startCurrentMatch(jam::game::MatchState& match,
@@ -237,6 +445,7 @@ struct TournamentRun {
             opp.jerseyB = round.oppJerseyB;
         }
 
+        applyRelicsToMatch(match);
         matchClock = round.matchDurationSec;
         overtime = false;
         phase = RunPhase::Playing;
@@ -283,10 +492,21 @@ struct TournamentRun {
         if (phase != RunPhase::RoundVictory || currentRound >= 3) {
             return;
         }
-        ++currentRound;
-        matchClock = currentRoundSpec().matchDurationSec;
-        overtime = false;
-        phase = RunPhase::PreMatch;
+        relicSeed = relicSeed * 1664525u + 1013904223u;
+        generateRelicChoices();
+        phase = RunPhase::RelicDraft;
+    }
+
+    void openLockerRoom() noexcept {
+        if (phase == RunPhase::Draft || phase == RunPhase::Championship || phase == RunPhase::Eliminated) {
+            phase = RunPhase::LockerRoom;
+        }
+    }
+
+    void closeLockerRoom() noexcept {
+        if (phase == RunPhase::LockerRoom) {
+            phase = RunPhase::Draft;
+        }
     }
 
     void resetRun() noexcept {
@@ -297,6 +517,8 @@ struct TournamentRun {
         roundWon = {false, false, false, false};
         homeScores = {0, 0, 0, 0};
         awayScores = {0, 0, 0, 0};
+        ownedRelics = {false, false, false, false, false};
+        selectedRelicIndex = 0;
         matchClock = kTournamentBracket[0].matchDurationSec;
         overtime = false;
     }
