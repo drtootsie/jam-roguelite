@@ -236,39 +236,59 @@ void drawDigit(SDL_Renderer* renderer, int digit, int x, int y, int scale) {
 }
 
 void drawScoreHud(SDL_Renderer* renderer, int homeScore, int awayScore,
-                  int shotValue, float turboPct, bool madeBasketFlash) {
+                  int shotValue, float turboPct, bool madeBasketFlash,
+                  float shotClock, bool shotClockViolationFlash, bool buzzerBeaterSlowMo) {
     // Top-center scoreboard panel
-    SDL_Rect panel{490, 10, 300, 44};
+    SDL_Rect panel{465, 10, 350, 44};
     SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
     SDL_RenderFillRect(renderer, &panel);
-    SDL_SetRenderDrawColor(renderer, madeBasketFlash ? 250 : 148,
-                           madeBasketFlash ? 204 : 163,
-                           madeBasketFlash ? 21 : 184, 255);
+    if (buzzerBeaterSlowMo) {
+        SDL_SetRenderDrawColor(renderer, 251, 146, 60, 255);
+    } else if (shotClockViolationFlash) {
+        SDL_SetRenderDrawColor(renderer, 239, 68, 68, 255);
+    } else {
+        SDL_SetRenderDrawColor(renderer, madeBasketFlash ? 250 : 148,
+                               madeBasketFlash ? 204 : 163,
+                               madeBasketFlash ? 21 : 184, 255);
+    }
     SDL_RenderDrawRect(renderer, &panel);
 
     // Home team indicator + score
-    SDL_Rect homeTag{500, 18, 10, 26};
+    SDL_Rect homeTag{475, 18, 10, 26};
     SDL_SetRenderDrawColor(renderer, 56, 189, 248, 255);
     SDL_RenderFillRect(renderer, &homeTag);
 
     SDL_SetRenderDrawColor(renderer, 248, 250, 252, 255);
-    drawDigit(renderer, (homeScore / 10) % 10, 520, 21, 4);
-    drawDigit(renderer, homeScore % 10, 538, 21, 4);
+    drawDigit(renderer, (homeScore / 10) % 10, 495, 21, 4);
+    drawDigit(renderer, homeScore % 10, 513, 21, 4);
 
     // Divider dash
-    SDL_Rect dash{564, 30, 10, 4};
+    SDL_Rect dash{539, 30, 10, 4};
     SDL_RenderFillRect(renderer, &dash);
 
     // Away score + indicator
-    drawDigit(renderer, (awayScore / 10) % 10, 584, 21, 4);
-    drawDigit(renderer, awayScore % 10, 602, 21, 4);
+    drawDigit(renderer, (awayScore / 10) % 10, 559, 21, 4);
+    drawDigit(renderer, awayScore % 10, 577, 21, 4);
 
-    SDL_Rect awayTag{626, 18, 10, 26};
+    SDL_Rect awayTag{601, 18, 10, 26};
     SDL_SetRenderDrawColor(renderer, 239, 68, 68, 255);
     SDL_RenderFillRect(renderer, &awayTag);
 
+    // 24-second shot clock box
+    const int scSeconds = std::clamp(static_cast<int>(std::ceil(shotClock)), 0, 24);
+    SDL_Rect scBox{621, 18, 44, 26};
+    SDL_SetRenderDrawColor(renderer, (scSeconds <= 5 || shotClockViolationFlash) ? 127 : 30,
+                           (scSeconds <= 5 || shotClockViolationFlash) ? 29 : 41,
+                           (scSeconds <= 5 || shotClockViolationFlash) ? 29 : 59, 255);
+    SDL_RenderFillRect(renderer, &scBox);
+    SDL_SetRenderDrawColor(renderer, (scSeconds <= 5 || shotClockViolationFlash) ? 248 : 250,
+                           (scSeconds <= 5 || shotClockViolationFlash) ? 113 : 204,
+                           (scSeconds <= 5 || shotClockViolationFlash) ? 113 : 21, 255);
+    drawDigit(renderer, (scSeconds / 10) % 10, 629, 23, 3);
+    drawDigit(renderer, scSeconds % 10, 645, 23, 3);
+
     // Shot value badge (2PT vs 3PT indicator)
-    SDL_Rect badge{650, 18, 42, 26};
+    SDL_Rect badge{675, 18, 42, 26};
     if (shotValue == 3) {
         SDL_SetRenderDrawColor(renderer, 234, 88, 12, 255);
     } else {
@@ -276,15 +296,15 @@ void drawScoreHud(SDL_Renderer* renderer, int homeScore, int awayScore,
     }
     SDL_RenderFillRect(renderer, &badge);
     SDL_SetRenderDrawColor(renderer, 248, 250, 252, 255);
-    drawDigit(renderer, shotValue, 666, 23, 3);
+    drawDigit(renderer, shotValue, 691, 23, 3);
 
     // Turbo stamina bar
-    SDL_Rect turboBg{704, 22, 74, 18};
+    SDL_Rect turboBg{729, 22, 74, 18};
     SDL_SetRenderDrawColor(renderer, 30, 41, 59, 255);
     SDL_RenderFillRect(renderer, &turboBg);
     const int fillW = toInt(70.0f * std::clamp(turboPct, 0.0f, 1.0f));
     if (fillW > 0) {
-        SDL_Rect turboFill{706, 24, fillW, 14};
+        SDL_Rect turboFill{731, 24, fillW, 14};
         SDL_SetRenderDrawColor(renderer, turboPct > 0.25f ? 249 : 239,
                                turboPct > 0.25f ? 115 : 68,
                                turboPct > 0.25f ? 22 : 68, 255);
@@ -303,6 +323,14 @@ void drawPlayer(SDL_Renderer* renderer, const jam::game::PlayerState& p) {
     if (p.isHuman) {
         SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
         drawCircleOutline(renderer, p.pos.x, p.pos.y + 16.0f, 19.0f, 24);
+    }
+
+    // "He's On Fire!" blazing aura
+    if (p.onFire) {
+        SDL_SetRenderDrawColor(renderer, 249, 115, 22, 255);
+        drawCircleOutline(renderer, p.pos.x, p.pos.y + 16.0f, 24.0f, 28);
+        SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+        drawCircleOutline(renderer, p.pos.x, p.pos.y + 16.0f, 27.0f, 28);
     }
 
     // Steal / Shove action ring
@@ -518,7 +546,8 @@ int main(int argc, char* argv[]) {
 
         drawScoreHud(renderer, match.homeScore, match.awayScore, currentShotValue,
                      human.turbo / jam::game::kDefaultMatchConfig.maxTurbo,
-                     match.scoreFlashTimer > 0.0f);
+                     match.scoreFlashTimer > 0.0f, match.shotClock,
+                     match.shotClockViolationTimer > 0.0f, match.buzzerBeaterActive);
 
         SDL_RenderPresent(renderer);
     }
