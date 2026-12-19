@@ -569,6 +569,195 @@ void testAlleyOopLobAndMidAirSlam() {
     assert(match.backboardShattered[1]);
 }
 
+void testOnFireThreeStreakInfiniteTurboAndBoostedContestedShots() {
+    using namespace jam::game;
+
+    const float dt = 1.0f / 60.0f;
+    MatchState match = createDefaultMatch();
+
+    // 1. Score 3 consecutive buckets with player 0 to ignite "He's On Fire!"
+    bool ignited = false;
+    for (int bucket = 0; bucket < 3; ++bucket) {
+        match.players[0].pos = {960.0f, 360.0f, 0.0f};
+        match.players[0].hasBall = true;
+        match.players[0].pickupCooldown = 0.0f;
+        match.players[2].hasBall = false;
+        match.players[2].pos = {650.0f, 180.0f, 0.0f};
+        match.players[3].pos = {650.0f, 540.0f, 0.0f};
+
+        std::array<PlayerInput, 4> inputs{};
+        inputs[0].shootPressed = true;
+        stepMatch(match, inputs, dt);
+
+        inputs[0] = PlayerInput{};
+        bool scored = false;
+        for (int i = 0; i < 120; ++i) {
+            const ActionEvents ev = stepMatch(match, inputs, dt);
+            if (ev.ignitedOnFire) {
+                ignited = true;
+                assert(ev.onFirePlayerId == match.players[0].id);
+            }
+            if (ev.scored) {
+                scored = true;
+                break;
+            }
+        }
+        assert(scored);
+    }
+
+    assert(ignited);
+    assert(match.players[0].consecutiveBuckets == 3);
+    assert(match.players[0].onFire);
+    assert(match.players[0].turbo == kDefaultMatchConfig.maxTurbo);
+
+    // 2. Infinite turbo while On Fire
+    PlayerInput sprint{};
+    sprint.moveX = 1.0f;
+    sprint.turboHeld = true;
+    for (int i = 0; i < 60; ++i) {
+        applyPlayerMovement(match.players[0], sprint, dt);
+    }
+    assert(match.players[0].turboActive);
+    assert(match.players[0].turbo == kDefaultMatchConfig.maxTurbo);
+
+    // 3. Contested shot: non-fire player misses contested shot, On-Fire player sinks it
+    MatchState coldMatch = createDefaultMatch();
+    coldMatch.players[0].pos = {960.0f, 360.0f, 0.0f};
+    coldMatch.players[0].hasBall = true;
+    coldMatch.players[2].pos = {995.0f, 360.0f, 0.0f}; // within contestRange (76px)
+    coldMatch.players[3].pos = {650.0f, 540.0f, 0.0f};
+    std::array<PlayerInput, 4> coldIn{};
+    coldIn[0].shootPressed = true;
+    stepMatch(coldMatch, coldIn, dt);
+    coldIn[0] = PlayerInput{};
+    bool coldScored = false;
+    for (int i = 0; i < 90; ++i) {
+        if (stepMatch(coldMatch, coldIn, dt).scored) {
+            coldScored = true;
+            break;
+        }
+    }
+    assert(!coldScored);
+
+    match.players[0].pos = {960.0f, 360.0f, 0.0f};
+    match.players[0].hasBall = true;
+    match.players[0].pickupCooldown = 0.0f;
+    match.players[2].hasBall = false;
+    match.players[2].pos = {995.0f, 360.0f, 0.0f}; // tightly contesting
+    match.players[3].pos = {650.0f, 540.0f, 0.0f};
+    std::array<PlayerInput, 4> fireIn{};
+    fireIn[0].shootPressed = true;
+    stepMatch(match, fireIn, dt);
+    fireIn[0] = PlayerInput{};
+    bool fireScored = false;
+    for (int i = 0; i < 90; ++i) {
+        if (stepMatch(match, fireIn, dt).scored) {
+            fireScored = true;
+            break;
+        }
+    }
+    assert(fireScored);
+
+    // 4. Opponent score extinguishes On Fire streak
+    match.players[0].hasBall = false;
+    match.players[2].hasBall = true;
+    match.players[2].pickupCooldown = 0.0f;
+    match.players[2].pos = {320.0f, 360.0f, 0.0f};
+    match.players[0].pos = {700.0f, 200.0f, 0.0f};
+    match.players[1].pos = {700.0f, 520.0f, 0.0f};
+    std::array<PlayerInput, 4> awayIn{};
+    awayIn[2].shootPressed = true;
+    stepMatch(match, awayIn, dt);
+    awayIn[2] = PlayerInput{};
+    bool awayScored = false;
+    for (int i = 0; i < 120; ++i) {
+        if (stepMatch(match, awayIn, dt).scored) {
+            awayScored = true;
+            break;
+        }
+    }
+    assert(awayScored);
+    assert(!match.players[0].onFire);
+    assert(match.players[0].consecutiveBuckets == 0);
+}
+
+void testShotClockTurnoverGoaltendingAndBuzzerBeaterSlowMo() {
+    using namespace jam::game;
+
+    const float dt = 1.0f / 60.0f;
+
+    // 1. 24-second shot clock violation turnover
+    MatchState scMatch = createDefaultMatch();
+    assert(scMatch.shotClock == 24.0f);
+    assert(scMatch.possessionTeam == Team::Home);
+
+    std::array<PlayerInput, 4> idle{};
+    bool violated = false;
+    for (int i = 0; i < 25 * 60; ++i) {
+        const ActionEvents ev = stepMatch(scMatch, idle, dt);
+        if (ev.shotClockViolation) {
+            violated = true;
+            break;
+        }
+    }
+    assert(violated);
+    assert(scMatch.possessionTeam == Team::Away);
+    assert(scMatch.players[2].hasBall);
+    assert(scMatch.shotClock == kDefaultMatchConfig.shotClockDuration);
+    assert(scMatch.shotClockViolationTimer > 0.0f);
+
+    // 2. Buzzer-beater slow-mo when shot clock expires while shot is in flight
+    MatchState bbMatch = createDefaultMatch();
+    bbMatch.players[0].pos = {960.0f, 360.0f, 0.0f};
+    bbMatch.players[0].hasBall = true;
+    bbMatch.players[2].pos = {650.0f, 200.0f, 0.0f};
+    bbMatch.players[3].pos = {650.0f, 520.0f, 0.0f};
+    bbMatch.shotClock = 0.20f;
+
+    std::array<PlayerInput, 4> bbIn{};
+    bbIn[0].shootPressed = true;
+    stepMatch(bbMatch, bbIn, dt);
+    assert(bbMatch.ball.inFlight);
+
+    bbIn[0] = PlayerInput{};
+    bool slowMoTriggered = false;
+    bool buzzerScored = false;
+    for (int i = 0; i < 240; ++i) {
+        const ActionEvents ev = stepMatch(bbMatch, bbIn, dt);
+        if (ev.buzzerBeaterSlowMo) {
+            slowMoTriggered = true;
+            assert(bbMatch.buzzerBeaterActive);
+            assert(bbMatch.timeScale == kDefaultMatchConfig.buzzerBeaterSlowMoScale);
+        }
+        if (ev.scored) {
+            buzzerScored = true;
+            break;
+        }
+    }
+    assert(slowMoTriggered);
+    assert(buzzerScored);
+    assert(bbMatch.homeScore == 2);
+    assert(!bbMatch.buzzerBeaterActive);
+    assert(bbMatch.timeScale == 1.0f);
+    assert(bbMatch.shotClock == kDefaultMatchConfig.shotClockDuration);
+
+    // 3. Goaltending Chaos: legal mid-air block on a descending shot
+    MatchState gtMatch = createDefaultMatch();
+    gtMatch.players[0].hasBall = false;
+    gtMatch.players[0].pos = {1120.0f, 360.0f, 42.0f}; // already airborne
+    jam::court::launchShot(gtMatch.ball, jam::court::Vec3{900.0f, 360.0f, 48.0f},
+                           jam::court::CourtSide::Right, 0.85f);
+    gtMatch.ball.pos = {1132.0f, 360.0f, 145.0f};
+    gtMatch.ball.vel.z = -95.0f; // descending toward rim
+
+    std::array<PlayerInput, 4> gtIn{};
+    gtIn[0].shoveOrBlockPressed = true;
+    const ActionEvents gtEv = stepMatch(gtMatch, gtIn, dt);
+    assert(gtEv.blocked);
+    assert(gtEv.goaltendingBlocked);
+    assert(!gtMatch.ball.inFlight);
+}
+
 } // namespace
 
 int main() {
@@ -596,5 +785,8 @@ int main() {
     testShotTimingMeterEarlyGreenLate();
     testHighFlyingDunkAndGlassShatter();
     testAlleyOopLobAndMidAirSlam();
+
+    testOnFireThreeStreakInfiniteTurboAndBoostedContestedShots();
+    testShotClockTurnoverGoaltendingAndBuzzerBeaterSlowMo();
     return 0;
 }

@@ -80,6 +80,10 @@ struct PlayerState {
     float dunkDuration = 0.42f;
     jam::court::Vec3 dunkStartPos{0.0f, 0.0f, 0.0f};
     jam::court::CourtSide dunkTargetHoop = jam::court::CourtSide::Right;
+
+    // Wave 3: "He's On Fire!" 3-streak multiplier
+    int consecutiveBuckets = 0;
+    bool onFire = false;
 };
 
 struct MatchConfig {
@@ -128,6 +132,16 @@ struct MatchConfig {
     float shatterDuration = 2.50f;
     float rimShakeDuration = 0.50f;
     float celebrationDuration = 1.35f;
+
+    // Wave 3: On Fire, 24s Shot Clock, Goaltending & Buzzer-Beater Slow-Mo
+    int onFireStreakThreshold = 3;
+    float contestRange = 76.0f;
+    float contestMissPenalty = 18.0f;
+    float onFireMissScale = 0.35f;
+
+    float shotClockDuration = 24.0f;
+    float buzzerBeaterSlowMoScale = 0.35f;
+    float shotClockViolationFlashDuration = 1.25f;
 };
 
 inline constexpr MatchConfig kDefaultMatchConfig{};
@@ -143,6 +157,11 @@ struct ActionEvents {
     bool alleyOopLobbed = false;
     bool alleyOopCompleted = false;
     bool backboardShattered = false;
+    bool ignitedOnFire = false;
+    int onFirePlayerId = -1;
+    bool shotClockViolation = false;
+    bool goaltendingBlocked = false;
+    bool buzzerBeaterSlowMo = false;
     ShotTimingResult shotTiming = ShotTimingResult::None;
     Team scoringTeam = Team::Home;
     int pointsScored = 0;
@@ -165,6 +184,14 @@ struct MatchState {
     bool lastScoreWasAlleyOop = false;
     std::array<bool, 2> backboardShattered{false, false};
     std::array<float, 2> backboardShatterTimer{0.0f, 0.0f};
+
+    // Wave 3: On Fire, Shot Clock & Buzzer-Beater Slow-Mo
+    int lastShooterId = -1;
+    float shotClock = 24.0f;
+    Team possessionTeam = Team::Home;
+    float shotClockViolationTimer = 0.0f;
+    bool buzzerBeaterActive = false;
+    float timeScale = 1.0f;
 };
 
 inline jam::court::CourtSide targetHoopForTeam(Team team) noexcept {
@@ -211,8 +238,47 @@ inline int findTeammateIndex(const MatchState& state, int playerIdx) noexcept {
     return -1;
 }
 
-inline void resetPossessionAfterScore(MatchState& state, Team scoringTeam,
-                                      const jam::court::CourtSpec& court = jam::court::kDefaultCourt) noexcept {
+inline int findPlayerIndexById(const MatchState& state, int playerId) noexcept {
+    for (int i = 0; i < static_cast<int>(state.players.size()); ++i) {
+        if (state.players[i].id == playerId) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+inline void extinguishStreakById(MatchState& state, int playerId) noexcept {
+    const int idx = findPlayerIndexById(state, playerId);
+    if (idx >= 0) {
+        state.players[idx].consecutiveBuckets = 0;
+        state.players[idx].onFire = false;
+    }
+}
+
+inline void recordScoreForPlayer(MatchState& state, int scorerIdx, ActionEvents& events,
+                                 const MatchConfig& cfg = kDefaultMatchConfig) noexcept {
+    if (scorerIdx < 0 || scorerIdx >= static_cast<int>(state.players.size())) {
+        return;
+    }
+    PlayerState& scorer = state.players[scorerIdx];
+    scorer.consecutiveBuckets += 1;
+    if (scorer.consecutiveBuckets >= cfg.onFireStreakThreshold && !scorer.onFire) {
+        scorer.onFire = true;
+        scorer.turbo = cfg.maxTurbo;
+        events.ignitedOnFire = true;
+        events.onFirePlayerId = scorer.id;
+    }
+    for (auto& p : state.players) {
+        if (p.team != scorer.team) {
+            p.consecutiveBuckets = 0;
+            p.onFire = false;
+        }
+    }
+}
+
+inline void resetPossessionForTeam(MatchState& state, Team inboundTeam,
+                                   const jam::court::CourtSpec& court = jam::court::kDefaultCourt,
+                                   const MatchConfig& cfg = kDefaultMatchConfig) noexcept {
     const float cy = court.center.y;
     for (auto& p : state.players) {
         p.hasBall = false;
@@ -237,16 +303,27 @@ inline void resetPossessionAfterScore(MatchState& state, Team scoringTeam,
     state.players[3].pos = {780.0f, cy + 135.0f, 0.0f};
     state.players[3].facing = {-1.0f, 0.0f};
 
-    const int inboundIdx = (scoringTeam == Team::Home) ? 2 : 0;
+    const int inboundIdx = (inboundTeam == Team::Home) ? 0 : 2;
     state.players[inboundIdx].hasBall = true;
     state.players[inboundIdx].pickupCooldown = 0.0f;
     state.passTargetPlayerId = -1;
+    state.lastShooterId = -1;
     state.alleyOopActive = false;
+    state.possessionTeam = inboundTeam;
+    state.shotClock = cfg.shotClockDuration;
+    state.buzzerBeaterActive = false;
+    state.timeScale = 1.0f;
     state.ball.inFlight = false;
     state.ball.scoredThisShot = false;
     state.ball.vel = {0.0f, 0.0f, 0.0f};
     state.ball.pos = {state.players[inboundIdx].pos.x + state.players[inboundIdx].facing.x * 16.0f,
                       state.players[inboundIdx].pos.y + 4.0f, 16.0f};
+}
+
+inline void resetPossessionAfterScore(MatchState& state, Team scoringTeam,
+                                      const jam::court::CourtSpec& court = jam::court::kDefaultCourt) noexcept {
+    const Team inboundTeam = (scoringTeam == Team::Home) ? Team::Away : Team::Home;
+    resetPossessionForTeam(state, inboundTeam, court, kDefaultMatchConfig);
 }
 
 inline void applyPlayerMovement(PlayerState& p, const PlayerInput& input, float dt,
@@ -285,7 +362,10 @@ inline void applyPlayerMovement(PlayerState& p, const PlayerInput& input, float 
             p.facing = {dx / moveLen, dy / moveLen};
         }
 
-        if (input.turboHeld && p.turbo > 1.0f && moveLen > 0.05f && !p.shotCharging) {
+        if (p.onFire) {
+            p.turbo = cfg.maxTurbo;
+            p.turboActive = (input.turboHeld && moveLen > 0.05f && !p.shotCharging);
+        } else if (input.turboHeld && p.turbo > 1.0f && moveLen > 0.05f && !p.shotCharging) {
             p.turboActive = true;
             p.turbo = std::max(0.0f, p.turbo - cfg.turboDrainPerSec * dt);
         } else {
@@ -373,7 +453,12 @@ inline bool executeSteal(MatchState& state, int stealerIdx,
             stealer.hasBall = true;
             stealer.pickupCooldown = 0.0f;
             state.passTargetPlayerId = -1;
+            state.lastShooterId = -1;
             state.ball.inFlight = false;
+            if (state.possessionTeam != stealer.team) {
+                state.possessionTeam = stealer.team;
+                state.shotClock = cfg.shotClockDuration;
+            }
             return true;
         }
     }
@@ -390,18 +475,30 @@ inline void executeShoveOrBlock(MatchState& state, int actorIdx, bool turboHeld,
     actor.shoveCooldown = cfg.shoveCooldown;
     actor.shoveAnimTimer = 0.24f;
 
-    // Block attempt if a shot is in flight nearby
+    // Block attempt if a shot is in flight nearby (Goaltending Chaos: mid-air blocks are legal)
     if (state.ball.inFlight) {
         if (actor.pos.z <= 1.0f) {
             actor.vel.z = cfg.blockJumpZVel;
         }
         const float ballDist = std::hypot(state.ball.pos.x - actor.pos.x, state.ball.pos.y - actor.pos.y);
         if (ballDist <= cfg.blockReach && state.ball.pos.z <= actor.pos.z + 135.0f) {
+            const bool wasDescending = (state.ball.vel.z < 0.0f);
             state.ball.vel.x = -state.ball.vel.x * 0.55f + actor.facing.x * 140.0f;
             state.ball.vel.y = -state.ball.vel.y * 0.55f + actor.facing.y * 140.0f;
             state.ball.vel.z = 110.0f;
             state.ball.inFlight = false;
             events.blocked = true;
+            if (wasDescending) {
+                events.goaltendingBlocked = true;
+            }
+            if (state.lastShooterId >= 0) {
+                extinguishStreakById(state, state.lastShooterId);
+                state.lastShooterId = -1;
+            }
+            if (state.buzzerBeaterActive) {
+                state.buzzerBeaterActive = false;
+                state.timeScale = 1.0f;
+            }
             return;
         }
     }
@@ -436,8 +533,10 @@ inline void executeShoveOrBlock(MatchState& state, int actorIdx, bool turboHeld,
     }
 
     float impulse = cfg.shoveImpulse;
-    if (turboHeld && actor.turbo >= cfg.turboShoveCost) {
-        actor.turbo -= cfg.turboShoveCost;
+    if (turboHeld && (actor.onFire || actor.turbo >= cfg.turboShoveCost)) {
+        if (!actor.onFire) {
+            actor.turbo -= cfg.turboShoveCost;
+        }
         impulse *= 1.35f;
     }
 
@@ -534,6 +633,21 @@ inline bool executeDunk(MatchState& state, int dunkerIdx, bool turboHeld, bool i
     return true;
 }
 
+inline bool isShotContested(const MatchState& state, int shooterIdx,
+                            const MatchConfig& cfg = kDefaultMatchConfig) noexcept {
+    const PlayerState& shooter = state.players[shooterIdx];
+    for (int i = 0; i < static_cast<int>(state.players.size()); ++i) {
+        if (state.players[i].team == shooter.team) continue;
+        if (state.players[i].stunTimer > 0.0f) continue;
+        const float dist = std::hypot(state.players[i].pos.x - shooter.pos.x,
+                                      state.players[i].pos.y - shooter.pos.y);
+        if (dist <= cfg.contestRange) {
+            return true;
+        }
+    }
+    return false;
+}
+
 inline bool executeTimedShot(MatchState& state, int shooterIdx, ShotTimingResult timing, float meter,
                              const jam::court::CourtSpec& court = jam::court::kDefaultCourt,
                              const MatchConfig& cfg = kDefaultMatchConfig) noexcept {
@@ -554,12 +668,21 @@ inline bool executeTimedShot(MatchState& state, int shooterIdx, ShotTimingResult
     }
 
     const jam::court::CourtSide targetHoop = targetHoopForTeam(shooter.team);
-    const jam::court::Vec2 offset = computeShotTargetOffset(meter, targetHoop, cfg);
+    jam::court::Vec2 offset = computeShotTargetOffset(meter, targetHoop, cfg);
+    const bool contested = isShotContested(state, shooterIdx, cfg);
+    if (shooter.onFire) {
+        offset.x *= cfg.onFireMissScale;
+    } else if (contested) {
+        const float dir = (targetHoop == jam::court::CourtSide::Right) ? 1.0f : -1.0f;
+        offset.x += -dir * cfg.contestMissPenalty;
+    }
+
     state.passTargetPlayerId = -1;
+    state.lastShooterId = shooter.id;
     state.alleyOopActive = false;
     jam::court::launchShot(state.ball,
                            jam::court::Vec3{shooter.pos.x, shooter.pos.y, 48.0f + shooter.pos.z},
-                           targetHoop, 0.85f, court, jam::court::kDefaultPhysics, offset);
+                           targetHoop, 1.02f, court, jam::court::kDefaultPhysics, offset);
     return true;
 }
 
@@ -692,6 +815,9 @@ inline ActionEvents stepMatch(MatchState& state, const std::array<PlayerInput, 4
     if (state.scoreFlashTimer > 0.0f) {
         state.scoreFlashTimer = std::max(0.0f, state.scoreFlashTimer - dt);
     }
+    if (state.shotClockViolationTimer > 0.0f) {
+        state.shotClockViolationTimer = std::max(0.0f, state.shotClockViolationTimer - dt);
+    }
     if (state.rimShakeTimer > 0.0f) {
         state.rimShakeTimer = std::max(0.0f, state.rimShakeTimer - dt);
     }
@@ -707,9 +833,37 @@ inline ActionEvents stepMatch(MatchState& state, const std::array<PlayerInput, 4
         }
     }
 
+    // 0. 24-second shot clock & buzzer-beater slow-mo check
+    bool anyDunkActive = false;
+    for (const auto& p : state.players) {
+        if (p.dunkActive) {
+            anyDunkActive = true;
+            break;
+        }
+    }
+
+    if (!anyDunkActive && !state.buzzerBeaterActive) {
+        state.shotClock = std::max(0.0f, state.shotClock - dt);
+        if (state.shotClock <= 0.0f) {
+            if (state.ball.inFlight) {
+                state.buzzerBeaterActive = true;
+                state.timeScale = cfg.buzzerBeaterSlowMoScale;
+                events.buzzerBeaterSlowMo = true;
+            } else {
+                events.shotClockViolation = true;
+                state.shotClockViolationTimer = cfg.shotClockViolationFlashDuration;
+                const Team newPossession = (state.possessionTeam == Team::Home) ? Team::Away : Team::Home;
+                resetPossessionForTeam(state, newPossession, court, cfg);
+                return events;
+            }
+        }
+    }
+
+    const float simDt = state.buzzerBeaterActive ? (dt * state.timeScale) : dt;
+
     // 1. Movement & turbo stamina
     for (int i = 0; i < static_cast<int>(state.players.size()); ++i) {
-        applyPlayerMovement(state.players[i], inputs[i], dt, court, cfg);
+        applyPlayerMovement(state.players[i], inputs[i], simDt, court, cfg);
     }
 
     // 2. Player actions (Pass/Steal, Shove/Block, Alley-Oop, Shoot/Dunk)
@@ -754,7 +908,7 @@ inline ActionEvents stepMatch(MatchState& state, const std::array<PlayerInput, 4
                 }
             } else if (p.shotCharging) {
                 if (in.shootHeld) {
-                    p.shotChargeTime += dt;
+                    p.shotChargeTime += simDt;
                     if (p.shotChargeTime >= cfg.maxShotChargeTime) {
                         const ShotTimingResult timing = evaluateShotTiming(1.0f, cfg);
                         if (executeTimedShot(state, i, timing, 1.0f, court, cfg)) {
@@ -782,7 +936,7 @@ inline ActionEvents stepMatch(MatchState& state, const std::array<PlayerInput, 4
         PlayerState& dunker = state.players[i];
         if (!dunker.dunkActive) continue;
 
-        dunker.dunkTimer += dt;
+        dunker.dunkTimer += simDt;
         const float t = std::clamp(dunker.dunkTimer / std::max(0.01f, dunker.dunkDuration), 0.0f, 1.0f);
         const auto& hoop = court.hoop(dunker.dunkTargetHoop);
         const float approachOffset = (dunker.dunkTargetHoop == jam::court::CourtSide::Right) ? -10.0f : 10.0f;
@@ -836,7 +990,9 @@ inline ActionEvents stepMatch(MatchState& state, const std::array<PlayerInput, 4
                 events.backboardShattered = true;
             }
 
-            resetPossessionAfterScore(state, scoringTeam, court);
+            recordScoreForPlayer(state, i, events, cfg);
+            const Team inboundTeam = (scoringTeam == Team::Home) ? Team::Away : Team::Home;
+            resetPossessionForTeam(state, inboundTeam, court, cfg);
             return events;
         }
     }
@@ -847,7 +1003,7 @@ inline ActionEvents stepMatch(MatchState& state, const std::array<PlayerInput, 4
         PlayerState& holder = state.players[holderIdx];
         if (!holder.dunkActive) {
             const float moveSpeed = std::hypot(holder.vel.x, holder.vel.y);
-            holder.dribblePhase += dt * (moveSpeed > 20.0f ? 14.0f : 7.0f);
+            holder.dribblePhase += simDt * (moveSpeed > 20.0f ? 14.0f : 7.0f);
             const float dribbleZ = 10.0f + std::fabs(std::sin(holder.dribblePhase)) * 18.0f;
             state.ball.pos = {holder.pos.x + holder.facing.x * 16.0f,
                               holder.pos.y + holder.facing.y * 6.0f + 4.0f,
@@ -856,9 +1012,9 @@ inline ActionEvents stepMatch(MatchState& state, const std::array<PlayerInput, 4
             state.ball.inFlight = false;
         }
     } else {
-        const jam::court::StepResult res = jam::court::stepBallPhysics(state.ball, dt, court);
-        if (res.bouncedFloor) {
-            state.alleyOopActive = false;
+        const jam::court::StepResult res = jam::court::stepBallPhysics(state.ball, simDt, court);
+        if (res.hitRim && !state.buzzerBeaterActive && !res.scored) {
+            state.shotClock = cfg.shotClockDuration;
         }
         if (res.scored) {
             events.scored = true;
@@ -873,8 +1029,25 @@ inline ActionEvents stepMatch(MatchState& state, const std::array<PlayerInput, 4
             state.lastScoreWasAlleyOop = false;
             state.scoreFlashTimer = 1.25f;
             state.celebrationTimer = 1.00f;
-            resetPossessionAfterScore(state, events.scoringTeam, court);
+            const int scorerIdx = findPlayerIndexById(state, state.lastShooterId);
+            recordScoreForPlayer(state, scorerIdx, events, cfg);
+            const Team inboundTeam = (events.scoringTeam == Team::Home) ? Team::Away : Team::Home;
+            resetPossessionForTeam(state, inboundTeam, court, cfg);
             return events;
+        }
+        if (res.bouncedFloor) {
+            state.alleyOopActive = false;
+            if (state.lastShooterId >= 0) {
+                extinguishStreakById(state, state.lastShooterId);
+                state.lastShooterId = -1;
+            }
+            if (state.buzzerBeaterActive) {
+                events.shotClockViolation = true;
+                state.shotClockViolationTimer = cfg.shotClockViolationFlashDuration;
+                const Team newPossession = (state.possessionTeam == Team::Home) ? Team::Away : Team::Home;
+                resetPossessionForTeam(state, newPossession, court, cfg);
+                return events;
+            }
         }
 
         // Mid-air alley-oop catch or loose-ball / pass pickup
@@ -889,6 +1062,7 @@ inline ActionEvents stepMatch(MatchState& state, const std::array<PlayerInput, 4
                     p.hasBall = true;
                     state.alleyOopActive = false;
                     state.passTargetPlayerId = -1;
+                    state.lastShooterId = -1;
                     state.ball.inFlight = false;
                     state.ball.vel = {0.0f, 0.0f, 0.0f};
                     if (executeDunk(state, i, true, true, court, cfg)) {
@@ -903,9 +1077,14 @@ inline ActionEvents stepMatch(MatchState& state, const std::array<PlayerInput, 4
                 std::hypot(state.ball.pos.x - p.pos.x, state.ball.pos.y - p.pos.y) <= radius) {
                 p.hasBall = true;
                 state.passTargetPlayerId = -1;
+                state.lastShooterId = -1;
                 state.alleyOopActive = false;
                 state.ball.inFlight = false;
                 state.ball.vel = {0.0f, 0.0f, 0.0f};
+                if (state.possessionTeam != p.team) {
+                    state.possessionTeam = p.team;
+                    state.shotClock = cfg.shotClockDuration;
+                }
                 break;
             }
         }
