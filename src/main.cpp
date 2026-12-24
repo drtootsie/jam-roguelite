@@ -207,17 +207,26 @@ void drawHoop(SDL_Renderer* renderer, const jam::court::CourtSpec& court,
         SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
         SDL_RenderDrawRect(renderer, &boardRect);
     } else {
-        // Shattered frame + falling glass shards
+        // Shattered frame + jagged cracks + falling glass shards
         SDL_SetRenderDrawColor(renderer, 148, 163, 184, 255);
         SDL_RenderDrawRect(renderer, &boardRect);
+        SDL_SetRenderDrawColor(renderer, 224, 242, 254, 255);
+        SDL_RenderDrawLine(renderer, boardX, boardY + 4, boardX + 6, boardY + boardH / 2);
+        SDL_RenderDrawLine(renderer, boardX + 6, boardY + boardH / 2, boardX, boardY + boardH - 4);
         const float elapsed = std::max(0.0f, jam::game::kDefaultMatchConfig.shatterDuration - shatterTimer);
-        SDL_SetRenderDrawColor(renderer, 186, 230, 253, 255);
-        for (int s = 0; s < 10; ++s) {
+        for (int s = 0; s < 14; ++s) {
             const float dirX = (side == jam::court::CourtSide::Right) ? -1.0f : 1.0f;
-            const float sx = hoop.backboardX + dirX * (8.0f + static_cast<float>((s * 17) % 34)) +
-                             static_cast<float>((s % 3) - 1) * elapsed * 24.0f;
-            const float sy = boardTopY + static_cast<float>((s * 9) % boardH) + elapsed * (55.0f + static_cast<float>(s * 7));
-            SDL_Rect shard{toInt(sx), toInt(sy), 4, 4};
+            const float sx = hoop.backboardX + dirX * (6.0f + static_cast<float>((s * 17) % 38)) +
+                             static_cast<float>((s % 3) - 1) * elapsed * 28.0f;
+            const float sy = boardTopY + static_cast<float>((s * 9) % boardH) +
+                             elapsed * (60.0f + static_cast<float>(s * 8));
+            if (s % 2 == 0) {
+                SDL_SetRenderDrawColor(renderer, 186, 230, 253, 255);
+            } else {
+                SDL_SetRenderDrawColor(renderer, 240, 249, 255, 255);
+            }
+            const int sz = (s % 3 == 0) ? 5 : 4;
+            SDL_Rect shard{toInt(sx), toInt(sy), sz, sz};
             SDL_RenderFillRect(renderer, &shard);
         }
     }
@@ -263,7 +272,8 @@ void drawDigit(SDL_Renderer* renderer, int digit, int x, int y, int scale) {
 
 void drawScoreHud(SDL_Renderer* renderer, int homeScore, int awayScore,
                   int shotValue, float turboPct, bool madeBasketFlash,
-                  float shotClock, bool shotClockViolationFlash, bool buzzerBeaterSlowMo) {
+                  float shotClock, bool shotClockViolationFlash, bool buzzerBeaterSlowMo,
+                  bool humanOnFire = false) {
     // Top-center scoreboard panel
     SDL_Rect panel{465, 10, 350, 44};
     SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
@@ -326,20 +336,46 @@ void drawScoreHud(SDL_Renderer* renderer, int homeScore, int awayScore,
     SDL_SetRenderDrawColor(renderer, 248, 250, 252, 255);
     drawDigit(renderer, shotValue, 691, 23, 3);
 
-    // Turbo stamina bar
+    // Turbo stamina bar (blazing gold/orange when On Fire)
     SDL_Rect turboBg{729, 22, 74, 18};
-    SDL_SetRenderDrawColor(renderer, 30, 41, 59, 255);
+    SDL_SetRenderDrawColor(renderer, humanOnFire ? 124 : 30, humanOnFire ? 45 : 41, humanOnFire ? 18 : 59, 255);
     SDL_RenderFillRect(renderer, &turboBg);
     const int fillW = toInt(70.0f * std::clamp(turboPct, 0.0f, 1.0f));
     if (fillW > 0) {
         SDL_Rect turboFill{731, 24, fillW, 14};
-        SDL_SetRenderDrawColor(renderer, turboPct > 0.25f ? 249 : 239,
-                               turboPct > 0.25f ? 115 : 68,
-                               turboPct > 0.25f ? 22 : 68, 255);
+        if (humanOnFire) {
+            SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+        } else {
+            SDL_SetRenderDrawColor(renderer, turboPct > 0.25f ? 249 : 239,
+                                   turboPct > 0.25f ? 115 : 68,
+                                   turboPct > 0.25f ? 22 : 68, 255);
+        }
         SDL_RenderFillRect(renderer, &turboFill);
     }
-    SDL_SetRenderDrawColor(renderer, 148, 163, 184, 255);
+    SDL_SetRenderDrawColor(renderer, humanOnFire ? 249 : 148, humanOnFire ? 115 : 163, humanOnFire ? 22 : 184, 255);
     SDL_RenderDrawRect(renderer, &turboBg);
+}
+
+template <size_t N>
+void drawFlameTrail(SDL_Renderer* renderer,
+                    const std::array<jam::game::PlayerState::FlameTrailPoint, N>& trail,
+                    float baseRadius) {
+    for (int i = static_cast<int>(N) - 1; i >= 0; --i) {
+        const auto& pt = trail[static_cast<size_t>(i)];
+        if (!pt.active || pt.maxAge <= 0.0f) continue;
+        const float life = std::clamp(1.0f - (pt.age / pt.maxAge), 0.0f, 1.0f);
+        if (life <= 0.02f) continue;
+        const float sx = pt.pos.x;
+        const float sy = pt.pos.y - pt.pos.z * kHeightScale;
+        const float outerR = std::max(2.0f, baseRadius * life);
+        const float innerR = std::max(1.0f, outerR * 0.55f);
+        SDL_SetRenderDrawColor(renderer, 239, 68, 68, 255);
+        drawFilledCircle(renderer, sx, sy, outerR);
+        SDL_SetRenderDrawColor(renderer, 249, 115, 22, 255);
+        drawFilledCircle(renderer, sx, sy - outerR * 0.15f, outerR * 0.78f);
+        SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+        drawFilledCircle(renderer, sx, sy - outerR * 0.25f, innerR);
+    }
 }
 
 void drawPlayer(SDL_Renderer* renderer, const jam::game::PlayerState& p) {
@@ -1248,8 +1284,9 @@ int main(int argc, char* argv[]) {
         drawHoop(renderer, court, jam::court::CourtSide::Right,
                  match.backboardShattered[1], rightShake, match.backboardShatterTimer[1]);
 
-        // Players & shot timing meter
+        // Players, flame trails & shot timing meter
         for (const auto& p : match.players) {
+            drawFlameTrail(renderer, p.flameTrail, 14.0f);
             drawPlayer(renderer, p);
         }
         drawShotTimingMeter(renderer, human);
@@ -1259,7 +1296,8 @@ int main(int argc, char* argv[]) {
         SDL_SetRenderDrawColor(renderer, 88, 62, 34, 255);
         drawFilledCircle(renderer, match.ball.pos.x, match.ball.pos.y, shadowRadius);
 
-        // Ball elevated by 2.5D height
+        // Ball flame trail & ball elevated by 2.5D height
+        drawFlameTrail(renderer, match.ballFlameTrail, 10.0f);
         const float ballScreenY = match.ball.pos.y - match.ball.pos.z * kHeightScale;
         SDL_SetRenderDrawColor(renderer, 234, 88, 12, 255);
         drawFilledCircle(renderer, match.ball.pos.x, ballScreenY, match.ball.radius);
@@ -1269,7 +1307,8 @@ int main(int argc, char* argv[]) {
         drawScoreHud(renderer, match.homeScore, match.awayScore, currentShotValue,
                      human.turbo / jam::game::kDefaultMatchConfig.maxTurbo,
                      match.scoreFlashTimer > 0.0f, match.shotClock,
-                     match.shotClockViolationTimer > 0.0f, match.buzzerBeaterActive);
+                     match.shotClockViolationTimer > 0.0f, match.buzzerBeaterActive,
+                     human.onFire);
         drawRoundClockHud(renderer, run);
         drawActiveRelicsStrip(renderer, run, 668);
         drawToastPopups(renderer, toasts);
