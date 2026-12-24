@@ -95,18 +95,19 @@ enum class AchievementId {
 
 struct AchievementSpec {
     AchievementId id;
+    const char* key;
     const char* title;
     const char* desc;
     int rewardBucks;
 };
 
 inline constexpr std::array<AchievementSpec, 6> kAchievements{{
-    {AchievementId::FirstBucket, "FIRST BUCKET", "SCORE YOUR FIRST BASKET", 25},
-    {AchievementId::ShatterKing, "SHATTER KING", "SHATTER A GLASS BACKBOARD", 40},
-    {AchievementId::BullyBall, "BULLY BALL", "LAND 5 SHOVES", 40},
-    {AchievementId::HeIsOnFire, "HE IS ON FIRE!", "IGNITE A 3-BUCKET STREAK", 50},
-    {AchievementId::RelicCollector, "RELIC COLLECTOR", "DRAFT YOUR FIRST RELIC", 50},
-    {AchievementId::MonstarSlayer, "MONSTAR SLAYER", "WIN THE 4-ROUND TOURNAMENT", 150}
+    {AchievementId::FirstBucket, "first_bucket", "FIRST BUCKET", "SCORE YOUR FIRST BASKET", 25},
+    {AchievementId::ShatterKing, "shatter_king", "SHATTER KING", "SHATTER A GLASS BACKBOARD", 40},
+    {AchievementId::BullyBall, "bully_ball", "BULLY BALL", "LAND 5 SHOVES", 40},
+    {AchievementId::HeIsOnFire, "he_is_on_fire", "HE IS ON FIRE!", "IGNITE A 3-BUCKET STREAK", 50},
+    {AchievementId::RelicCollector, "relic_collector", "RELIC COLLECTOR", "DRAFT YOUR FIRST RELIC", 50},
+    {AchievementId::MonstarSlayer, "monstar_slayer", "MONSTAR SLAYER", "WIN THE 4-ROUND TOURNAMENT", 150}
 }};
 
 struct ToastNotification {
@@ -364,11 +365,155 @@ struct MetaProfile {
         return p;
     }
 
+    static bool isJsonPath(const std::string& path) noexcept {
+        return path.size() >= 5 && path.compare(path.size() - 5, 5, ".json") == 0;
+    }
+
+    std::string serializeJson() const {
+        std::ostringstream out;
+        out << "{\n";
+        out << "  \"version\": 1,\n";
+        out << "  \"bucks\": " << bucks << ",\n";
+        out << "  \"totalBuckets\": " << totalBuckets << ",\n";
+        out << "  \"totalDunks\": " << totalDunks << ",\n";
+        out << "  \"totalThreePointers\": " << totalThreePointers << ",\n";
+        out << "  \"totalFourPointers\": " << totalFourPointers << ",\n";
+        out << "  \"totalGlassShatters\": " << totalGlassShatters << ",\n";
+        out << "  \"totalShoves\": " << totalShoves << ",\n";
+        out << "  \"totalRelicsDrafted\": " << totalRelicsDrafted << ",\n";
+        out << "  \"totalChampionships\": " << totalChampionships << ",\n";
+        out << "  \"selectedCourtIndex\": " << selectedCourtIndex << ",\n";
+        out << "  \"unlockedCaptains\": [";
+        for (size_t i = 0; i < unlockedCaptains.size(); ++i) {
+            if (i > 0) out << ", ";
+            out << (unlockedCaptains[i] ? "true" : "false");
+        }
+        out << "],\n";
+        out << "  \"unlockedCourts\": [";
+        for (size_t i = 0; i < unlockedCourts.size(); ++i) {
+            if (i > 0) out << ", ";
+            out << (unlockedCourts[i] ? "true" : "false");
+        }
+        out << "],\n";
+        out << "  \"achievements\": {\n";
+        for (size_t i = 0; i < kAchievements.size(); ++i) {
+            out << "    \"" << kAchievements[i].key << "\": "
+                << (unlockedAchievements[i] ? "true" : "false");
+            if (i + 1 < kAchievements.size()) out << ",";
+            out << "\n";
+        }
+        out << "  }\n";
+        out << "}\n";
+        return out.str();
+    }
+
+    static MetaProfile deserializeJson(const std::string& data) {
+        MetaProfile p{};
+
+        auto skipWs = [&data](size_t pos) -> size_t {
+            while (pos < data.size() &&
+                   (data[pos] == ' ' || data[pos] == '\t' || data[pos] == '\n' || data[pos] == '\r')) {
+                ++pos;
+            }
+            return pos;
+        };
+
+        auto findKeyColon = [&data, &skipWs](const std::string& key, size_t startPos = 0) -> size_t {
+            const std::string needle = "\"" + key + "\"";
+            size_t pos = startPos;
+            while (pos < data.size()) {
+                pos = data.find(needle, pos);
+                if (pos == std::string::npos) return std::string::npos;
+                size_t after = skipWs(pos + needle.size());
+                if (after < data.size() && data[after] == ':') {
+                    return skipWs(after + 1);
+                }
+                pos += needle.size();
+            }
+            return std::string::npos;
+        };
+
+        auto parseIntField = [&data, &findKeyColon](const std::string& key, int fallback) -> int {
+            const size_t valPos = findKeyColon(key);
+            if (valPos == std::string::npos) return fallback;
+            size_t endPos = valPos;
+            if (endPos < data.size() && data[endPos] == '-') ++endPos;
+            while (endPos < data.size() && data[endPos] >= '0' && data[endPos] <= '9') ++endPos;
+            if (endPos == valPos) return fallback;
+            try {
+                return std::stoi(data.substr(valPos, endPos - valPos));
+            } catch (...) {
+                return fallback;
+            }
+        };
+
+        auto parseBoolField = [&data, &findKeyColon](const std::string& key, size_t startPos, bool fallback) -> bool {
+            const size_t valPos = findKeyColon(key, startPos);
+            if (valPos == std::string::npos) return fallback;
+            if (data.compare(valPos, 4, "true") == 0) return true;
+            if (data.compare(valPos, 5, "false") == 0) return false;
+            return fallback;
+        };
+
+        auto parseBoolArray = [&data, &findKeyColon, &skipWs](const std::string& key, auto& arr) {
+            size_t pos = findKeyColon(key);
+            if (pos == std::string::npos || pos >= data.size() || data[pos] != '[') return;
+            ++pos;
+            size_t idx = 0;
+            while (pos < data.size() && idx < arr.size()) {
+                pos = skipWs(pos);
+                if (pos >= data.size() || data[pos] == ']') break;
+                if (data.compare(pos, 4, "true") == 0) {
+                    arr[idx++] = true;
+                    pos += 4;
+                } else if (data.compare(pos, 5, "false") == 0) {
+                    arr[idx++] = false;
+                    pos += 5;
+                } else if (data[pos] == ',') {
+                    ++pos;
+                } else {
+                    ++pos;
+                }
+            }
+        };
+
+        p.bucks = std::max(0, parseIntField("bucks", 0));
+        p.totalBuckets = std::max(0, parseIntField("totalBuckets", 0));
+        p.totalDunks = std::max(0, parseIntField("totalDunks", 0));
+        p.totalThreePointers = std::max(0, parseIntField("totalThreePointers", 0));
+        p.totalFourPointers = std::max(0, parseIntField("totalFourPointers", 0));
+        p.totalGlassShatters = std::max(0, parseIntField("totalGlassShatters", 0));
+        p.totalShoves = std::max(0, parseIntField("totalShoves", 0));
+        p.totalRelicsDrafted = std::max(0, parseIntField("totalRelicsDrafted", 0));
+        p.totalChampionships = std::max(0, parseIntField("totalChampionships", 0));
+        p.selectedCourtIndex = std::clamp(parseIntField("selectedCourtIndex", 0), 0, static_cast<int>(kCourtThemes.size()) - 1);
+
+        parseBoolArray("unlockedCaptains", p.unlockedCaptains);
+        parseBoolArray("unlockedCourts", p.unlockedCourts);
+
+        const size_t achPos = findKeyColon("achievements");
+        if (achPos != std::string::npos) {
+            for (size_t i = 0; i < kAchievements.size(); ++i) {
+                p.unlockedAchievements[i] = parseBoolField(kAchievements[i].key, achPos, false);
+            }
+        }
+
+        p.unlockedCaptains[0] = true;
+        p.unlockedCaptains[1] = true;
+        p.unlockedCaptains[2] = true;
+        p.unlockedCaptains[3] = true;
+        p.unlockedCourts[0] = true;
+        if (!p.isCourtUnlocked(p.selectedCourtIndex)) {
+            p.selectedCourtIndex = 0;
+        }
+        return p;
+    }
+
     bool saveToFile(const std::string& path) const {
         if (path.empty()) return false;
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
         if (!out.is_open()) return false;
-        const std::string data = serialize();
+        const std::string data = isJsonPath(path) ? serializeJson() : serialize();
         out.write(data.data(), static_cast<std::streamsize>(data.size()));
         return out.good();
     }
@@ -379,7 +524,13 @@ struct MetaProfile {
         if (!in.is_open()) return MetaProfile{};
         std::ostringstream ss;
         ss << in.rdbuf();
-        return deserialize(ss.str());
+        const std::string content = ss.str();
+        for (char c : content) {
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') continue;
+            if (c == '{') return deserializeJson(content);
+            break;
+        }
+        return deserialize(content);
     }
 };
 

@@ -590,7 +590,7 @@ void drawToastPopups(SDL_Renderer* renderer, const jam::meta::ToastQueue& toasts
     const jam::meta::ToastNotification* toast = toasts.active();
     if (!toast) return;
 
-    SDL_Rect box{845, 626, 405, 72};
+    SDL_Rect box{845, 16, 405, 72};
     SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
     SDL_RenderFillRect(renderer, &box);
     SDL_SetRenderDrawColor(renderer, toast->r, toast->g, toast->b, 255);
@@ -999,12 +999,26 @@ int main(int argc, char* argv[]) {
 
     const jam::court::CourtSpec& court = jam::court::kDefaultCourt;
     char* prefPath = SDL_GetPrefPath("DrTootsie", "JamRoguelite");
-    const std::string savePath = prefPath ? (std::string(prefPath) + "meta_save.ini") : "meta_save.ini";
+    const std::string prefDir = prefPath ? std::string(prefPath) : std::string();
+    const std::string savePath = prefDir + "achievements.json";
+    const std::string legacyIniPath = prefDir + "meta_save.ini";
     if (prefPath) {
         SDL_free(prefPath);
     }
 
-    jam::meta::MetaProfile profile = jam::meta::MetaProfile::loadFromFile(savePath);
+    jam::meta::MetaProfile profile{};
+    {
+        std::ifstream jsonCheck(savePath, std::ios::binary);
+        if (jsonCheck.is_open()) {
+            profile = jam::meta::MetaProfile::loadFromFile(savePath);
+        } else {
+            std::ifstream iniCheck(legacyIniPath, std::ios::binary);
+            if (iniCheck.is_open()) {
+                profile = jam::meta::MetaProfile::loadFromFile(legacyIniPath);
+                profile.saveToFile(savePath);
+            }
+        }
+    }
     jam::meta::ToastQueue toasts{};
 
     jam::roguelite::TournamentRun run{};
