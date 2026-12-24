@@ -2,6 +2,7 @@
 #include "gameplay.hpp"
 #include "meta_progression.hpp"
 #include "roguelite.hpp"
+#include "xbox_cert.hpp"
 
 #include <array>
 #include <cassert>
@@ -1184,6 +1185,81 @@ void testJsonAchievementStoreRoundTrip() {
     assert(partial.isCourtUnlocked(0));
 }
 
+void testXboxTvSafeZones() {
+    using namespace jam::xbox;
+
+    assert(kTitleSafeZone.x == 64 && kTitleSafeZone.y == 36);
+    assert(kTitleSafeZone.w == 1152 && kTitleSafeZone.h == 648);
+    assert(isInsideSafeZone(kTitleSafeZone, kActionSafeZone));
+
+    // Scoreboard, round clock, relics strip, and toast box stay within 90% title-safe zone
+    assert(isInsideSafeZone({465, 36, 350, 44}));
+    assert(isInsideSafeZone(clampToSafeZone({30, 12, 230, 40})));
+    assert(isInsideSafeZone(clampToSafeZone({845, 16, 405, 72})));
+    assert(isInsideSafeZone(clampToSafeZone({30, 668, 88, 22})));
+
+    const SafeRect clampedTopLeft = clampToSafeZone({0, 0, 200, 50});
+    assert(clampedTopLeft.x == 64 && clampedTopLeft.y == 36);
+    const SafeRect clampedBottomRight = clampToSafeZone({1200, 700, 200, 50});
+    assert(clampedBottomRight.right() == 1216 && clampedBottomRight.bottom() == 684);
+}
+
+void testXboxControllerDisconnectAndSuspendResume() {
+    using namespace jam::xbox;
+
+    // Keyboard-only session without ever connecting a controller does not trigger disconnect prompt
+    ControllerDisconnectGuard guard{};
+    assert(!guard.isPaused());
+    guard.onControllerDisconnected();
+    assert(!guard.isPaused());
+
+    // Connecting and then disconnecting a controller pauses gameplay until reconnected + confirmed
+    guard.onControllerConnected();
+    assert(!guard.isPaused());
+    guard.onControllerDisconnected();
+    assert(guard.isPaused());
+    assert(!guard.tryDismiss(true, false)); // cannot dismiss without controller or keyboard override
+    assert(guard.isPaused());
+
+    guard.onControllerConnected();
+    assert(guard.isPaused()); // still waits for player confirm press
+    assert(guard.tryDismiss(true, false));
+    assert(!guard.isPaused());
+
+    // Suspend / resume lifecycle triggers immediate save and pauses active matches
+    SuspendResumeManager lifecycle{};
+    assert(!lifecycle.shouldPauseSimulation());
+    lifecycle.onWillEnterBackground(true);
+    assert(lifecycle.suspended);
+    assert(lifecycle.shouldPauseSimulation());
+    assert(lifecycle.consumePendingSave());
+    assert(!lifecycle.consumePendingSave());
+
+    lifecycle.onDidEnterForeground();
+    assert(!lifecycle.suspended);
+    assert(lifecycle.shouldPauseSimulation()); // remains paused until user confirms resume
+    assert(lifecycle.tryResumeFromPause(true));
+    assert(!lifecycle.shouldPauseSimulation());
+
+    lifecycle.onTerminating();
+    assert(lifecycle.consumePendingSave());
+}
+
+void testXboxCertificationTracker() {
+    using namespace jam::xbox;
+
+    CertificationTracker tracker{};
+    assert(tracker.totalCount() == 4);
+    assert(tracker.completedCount() == 2);
+    assert(tracker.readinessPercent() == 50);
+    assert(tracker.isXrTcrReady());
+    assert(tracker.summaryLine() == "XBOX STORE READINESS: 2/4 (50%)");
+
+    tracker.setStatus(ReadinessPillarId::XboxDevModeSideloading, ReadinessStatus::Complete);
+    assert(tracker.completedCount() == 3);
+    assert(tracker.readinessPercent() == 75);
+}
+
 void testOnFireFlameTrailAndGlassShatterDunk() {
     using namespace jam::game;
 
@@ -1319,5 +1395,8 @@ int main() {
     testBetweenMatchRelicDraftAndAllFiveRelicEffects();
     testLockerRoomMetaShopAchievementsAndPersistence();
     testJsonAchievementStoreRoundTrip();
+    testXboxTvSafeZones();
+    testXboxControllerDisconnectAndSuspendResume();
+    testXboxCertificationTracker();
     return 0;
 }
