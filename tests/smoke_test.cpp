@@ -1125,6 +1125,65 @@ void testLockerRoomMetaShopAchievementsAndPersistence() {
     assert(loaded.totalChampionships == 1);
 }
 
+void testJsonAchievementStoreRoundTrip() {
+    using namespace jam::game;
+    using namespace jam::meta;
+
+    MetaProfile profile{};
+    ToastQueue toasts{};
+
+    // Trigger first 5 basketball achievements
+    ActionEvents bucketAndFire{};
+    bucketAndFire.scored = true;
+    bucketAndFire.scoringTeam = Team::Home;
+    bucketAndFire.pointsScored = 3;
+    bucketAndFire.backboardShattered = true;
+    bucketAndFire.ignitedOnFire = true;
+    bucketAndFire.onFirePlayerId = 0;
+    profile.recordMatchEvents(bucketAndFire, &toasts);
+
+    for (int i = 0; i < 5; ++i) {
+        ActionEvents shoveEv{};
+        shoveEv.shoved = true;
+        profile.recordMatchEvents(shoveEv, &toasts);
+    }
+    profile.recordRelicDrafted(&toasts);
+
+    assert(profile.isAchievementUnlocked(AchievementId::FirstBucket));
+    assert(profile.isAchievementUnlocked(AchievementId::ShatterKing));
+    assert(profile.isAchievementUnlocked(AchievementId::BullyBall));
+    assert(profile.isAchievementUnlocked(AchievementId::HeIsOnFire));
+    assert(profile.isAchievementUnlocked(AchievementId::RelicCollector));
+    assert(!profile.isAchievementUnlocked(AchievementId::MonstarSlayer));
+
+    const std::string jsonPath = "test_achievements_tmp.json";
+    assert(profile.saveToFile(jsonPath));
+    const MetaProfile loaded = MetaProfile::loadFromFile(jsonPath);
+    std::remove(jsonPath.c_str());
+
+    assert(loaded.bucks == profile.bucks);
+    assert(loaded.totalBuckets == 1);
+    assert(loaded.totalThreePointers == 1);
+    assert(loaded.totalGlassShatters == 1);
+    assert(loaded.totalShoves == 5);
+    assert(loaded.totalRelicsDrafted == 1);
+    assert(loaded.isAchievementUnlocked(AchievementId::FirstBucket));
+    assert(loaded.isAchievementUnlocked(AchievementId::ShatterKing));
+    assert(loaded.isAchievementUnlocked(AchievementId::BullyBall));
+    assert(loaded.isAchievementUnlocked(AchievementId::HeIsOnFire));
+    assert(loaded.isAchievementUnlocked(AchievementId::RelicCollector));
+    assert(!loaded.isAchievementUnlocked(AchievementId::MonstarSlayer));
+
+    // Verify partial/malformed JSON gracefully preserves defaults and invariants
+    const MetaProfile partial = MetaProfile::deserializeJson(
+        "{\"bucks\": 120, \"achievements\": {\"first_bucket\": true}}");
+    assert(partial.bucks == 120);
+    assert(partial.isAchievementUnlocked(AchievementId::FirstBucket));
+    assert(!partial.isAchievementUnlocked(AchievementId::ShatterKing));
+    assert(partial.isCaptainUnlocked(0));
+    assert(partial.isCourtUnlocked(0));
+}
+
 } // namespace
 
 int main() {
@@ -1160,5 +1219,6 @@ int main() {
     testFourRoundTournamentBracketToMonstarFive();
     testBetweenMatchRelicDraftAndAllFiveRelicEffects();
     testLockerRoomMetaShopAchievementsAndPersistence();
+    testJsonAchievementStoreRoundTrip();
     return 0;
 }
