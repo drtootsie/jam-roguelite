@@ -1125,6 +1125,104 @@ void testLockerRoomMetaShopAchievementsAndPersistence() {
     assert(loaded.totalChampionships == 1);
 }
 
+void testOnFireFlameTrailAndGlassShatterDunk() {
+    using namespace jam::game;
+
+    const float dt = 1.0f / 60.0f;
+    MatchState match = createDefaultMatch();
+
+    auto countActiveTrail = [](const auto& trail) {
+        int count = 0;
+        for (const auto& pt : trail) {
+            if (pt.active) ++count;
+        }
+        return count;
+    };
+
+    // Cold player moving does not emit flame trail
+    PlayerInput moveIn{};
+    moveIn.moveX = 1.0f;
+    for (int i = 0; i < 15; ++i) {
+        applyPlayerMovement(match.players[0], moveIn, dt);
+    }
+    assert(countActiveTrail(match.players[0].flameTrail) == 0);
+
+    // Ignite player after 3 consecutive buckets
+    for (int bucket = 0; bucket < 3; ++bucket) {
+        match.players[0].pos = {960.0f, 360.0f, 0.0f};
+        match.players[0].hasBall = true;
+        match.players[0].pickupCooldown = 0.0f;
+        match.players[2].hasBall = false;
+        match.players[2].pos = {650.0f, 180.0f, 0.0f};
+        match.players[3].pos = {650.0f, 540.0f, 0.0f};
+
+        std::array<PlayerInput, 4> in{};
+        in[0].shootPressed = true;
+        stepMatch(match, in, dt);
+        in[0] = PlayerInput{};
+        for (int i = 0; i < 120; ++i) {
+            if (stepMatch(match, in, dt).scored) break;
+        }
+    }
+    assert(match.players[0].onFire);
+
+    // Moving while On Fire populates player flameTrail
+    for (int i = 0; i < 15; ++i) {
+        applyPlayerMovement(match.players[0], moveIn, dt);
+    }
+    assert(countActiveTrail(match.players[0].flameTrail) >= 3);
+
+    // Shooting while On Fire populates ballFlameTrail during flight
+    match.players[0].pos = {960.0f, 360.0f, 0.0f};
+    match.players[0].hasBall = true;
+    match.players[0].pickupCooldown = 0.0f;
+    match.players[2].hasBall = false;
+    match.players[2].pos = {650.0f, 180.0f, 0.0f};
+    std::array<PlayerInput, 4> shotIn{};
+    shotIn[0].shootPressed = true;
+    stepMatch(match, shotIn, dt);
+    shotIn[0] = PlayerInput{};
+    int maxBallTrail = 0;
+    for (int i = 0; i < 20; ++i) {
+        stepMatch(match, shotIn, dt);
+        maxBallTrail = std::max(maxBallTrail, countActiveTrail(match.ballFlameTrail));
+    }
+    assert(maxBallTrail >= 2);
+
+    // On-Fire dunk without turbo still shatters the glass backboard
+    match.players[0].pos = {1080.0f, 440.0f, 0.0f};
+    match.players[0].hasBall = true;
+    match.players[0].pickupCooldown = 0.0f;
+    match.players[0].onFire = true;
+    match.players[2].hasBall = false;
+    std::array<PlayerInput, 4> dunkIn{};
+    dunkIn[0].shootPressed = true;
+    dunkIn[0].turboHeld = false;
+    stepMatch(match, dunkIn, dt);
+    assert(match.players[0].dunkActive);
+    assert(!match.players[0].dunkWithTurbo);
+
+    dunkIn[0] = PlayerInput{};
+    bool shattered = false;
+    for (int i = 0; i < 45; ++i) {
+        const ActionEvents ev = stepMatch(match, dunkIn, dt);
+        if (ev.dunked) {
+            shattered = ev.backboardShattered;
+            break;
+        }
+    }
+    assert(shattered);
+    assert(match.backboardShattered[1]);
+
+    // Extinguished player's flame trail fades out over time
+    extinguishStreakById(match, match.players[0].id);
+    assert(!match.players[0].onFire);
+    for (int i = 0; i < 30; ++i) {
+        applyPlayerMovement(match.players[0], moveIn, dt);
+    }
+    assert(countActiveTrail(match.players[0].flameTrail) == 0);
+}
+
 } // namespace
 
 int main() {
@@ -1154,6 +1252,7 @@ int main() {
     testAlleyOopLobAndMidAirSlam();
 
     testOnFireThreeStreakInfiniteTurboAndBoostedContestedShots();
+    testOnFireFlameTrailAndGlassShatterDunk();
     testShotClockTurnoverGoaltendingAndBuzzerBeaterSlowMo();
 
     testCaptainArchetypeDraftAndStatEffects();
