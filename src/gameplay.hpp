@@ -85,6 +85,14 @@ struct PlayerState {
     // Wave 3: "He's On Fire!" 3-streak multiplier
     int consecutiveBuckets = 0;
     bool onFire = false;
+    struct FlameTrailPoint {
+        jam::court::Vec3 pos{0.0f, 0.0f, 0.0f};
+        float age = 0.0f;
+        float maxAge = 0.35f;
+        bool active = false;
+    };
+    std::array<FlameTrailPoint, 10> flameTrail{};
+    float flameTrailTimer = 0.0f;
 
     // Wave 4: Captain & Archetype stat modifiers (neutral defaults)
     float speedMult = 1.0f;
@@ -216,6 +224,8 @@ struct MatchState {
     float shotClockViolationTimer = 0.0f;
     bool buzzerBeaterActive = false;
     float timeScale = 1.0f;
+    std::array<PlayerState::FlameTrailPoint, 10> ballFlameTrail{};
+    float ballFlameTrailTimer = 0.0f;
 
     // Wave 5: Relic match-level flags
     bool fourPointLineActive = false;
@@ -307,6 +317,31 @@ inline void recordScoreForPlayer(MatchState& state, int scorerIdx, ActionEvents&
     }
 }
 
+template <size_t N>
+inline void stepFlameTrail(std::array<PlayerState::FlameTrailPoint, N>& trail, float& spawnTimer,
+                           bool emit, const jam::court::Vec3& emitPos,
+                           float dt, float spawnInterval = 0.03f, float maxAge = 0.32f) noexcept {
+    for (auto& pt : trail) {
+        if (!pt.active) continue;
+        pt.age += dt;
+        if (pt.age >= pt.maxAge) {
+            pt.active = false;
+        }
+    }
+    if (!emit) {
+        spawnTimer = 0.0f;
+        return;
+    }
+    spawnTimer += dt;
+    if (spawnTimer >= spawnInterval) {
+        spawnTimer = 0.0f;
+        for (size_t i = N - 1; i > 0; --i) {
+            trail[i] = trail[i - 1];
+        }
+        trail[0] = PlayerState::FlameTrailPoint{emitPos, 0.0f, maxAge, true};
+    }
+}
+
 inline void resetPossessionForTeam(MatchState& state, Team inboundTeam,
                                    const jam::court::CourtSpec& court = jam::court::kDefaultCourt,
                                    const MatchConfig& cfg = kDefaultMatchConfig) noexcept {
@@ -323,6 +358,8 @@ inline void resetPossessionForTeam(MatchState& state, Team inboundTeam,
         p.isAlleyOopDunk = false;
         p.dunkWithTurbo = false;
         p.dunkTimer = 0.0f;
+        p.flameTrail = {};
+        p.flameTrailTimer = 0.0f;
     }
 
     state.players[0].pos = {380.0f, cy, 0.0f};
@@ -348,6 +385,8 @@ inline void resetPossessionForTeam(MatchState& state, Team inboundTeam,
     state.ball.scoredThisShot = false;
     state.ball.rimMagnetScale = 1.0f;
     state.ball.vel = {0.0f, 0.0f, 0.0f};
+    state.ballFlameTrail = {};
+    state.ballFlameTrailTimer = 0.0f;
     state.ball.pos = {state.players[inboundIdx].pos.x + state.players[inboundIdx].facing.x * 16.0f,
                       state.players[inboundIdx].pos.y + 4.0f, 16.0f};
     for (auto& p : state.players) {
@@ -433,6 +472,9 @@ inline void applyPlayerMovement(PlayerState& p, const PlayerInput& input, float 
             p.vel.z = 0.0f;
         }
     }
+
+    const bool movingOrAirborne = (std::hypot(p.vel.x, p.vel.y) > 15.0f || p.pos.z > 2.0f);
+    stepFlameTrail(p.flameTrail, p.flameTrailTimer, p.onFire && movingOrAirborne, p.pos, dt, 0.03f, 0.32f);
 }
 
 inline bool executePass(MatchState& state, int passerIdx,
@@ -1018,11 +1060,12 @@ inline ActionEvents stepMatch(MatchState& state, const std::array<PlayerInput, 4
                           dunker.pos.z + 30.0f};
         state.ball.vel = {0.0f, 0.0f, 0.0f};
         state.ball.inFlight = false;
+        stepFlameTrail(dunker.flameTrail, dunker.flameTrailTimer, dunker.onFire, dunker.pos, simDt, 0.025f, 0.35f);
 
         if (dunker.dunkTimer >= dunker.dunkDuration) {
             const Team scoringTeam = dunker.team;
             const bool wasAlleyOop = dunker.isAlleyOopDunk;
-            const bool shatterGlass = dunker.dunkWithTurbo || wasAlleyOop;
+            const bool shatterGlass = dunker.dunkWithTurbo || wasAlleyOop || dunker.onFire;
             const jam::court::CourtSide dunkSide = dunker.dunkTargetHoop;
 
             dunker.dunkActive = false;
@@ -1072,6 +1115,10 @@ inline ActionEvents stepMatch(MatchState& state, const std::array<PlayerInput, 4
     }
 
     // 4. Ball possession dribble OR free-flight physics + pickup / alley-oop catch
+    const int shooterIdxForTrail = findPlayerIndexById(state, state.lastShooterId);
+    const bool ballOnFire = state.ball.inFlight && shooterIdxForTrail >= 0 && state.players[shooterIdxForTrail].onFire;
+    stepFlameTrail(state.ballFlameTrail, state.ballFlameTrailTimer, ballOnFire, state.ball.pos, simDt, 0.025f, 0.28f);
+
     const int holderIdx = findBallHolderIndex(state);
     if (holderIdx >= 0) {
         PlayerState& holder = state.players[holderIdx];
