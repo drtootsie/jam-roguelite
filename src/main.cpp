@@ -18,6 +18,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 #include "gameplay.hpp"
 #include "meta_progression.hpp"
 #include "roguelite.hpp"
+#include "xbox_cert.hpp"
 
 #include <algorithm>
 #include <array>
@@ -264,8 +265,9 @@ void drawDigit(SDL_Renderer* renderer, int digit, int x, int y, int scale) {
 void drawScoreHud(SDL_Renderer* renderer, int homeScore, int awayScore,
                   int shotValue, float turboPct, bool madeBasketFlash,
                   float shotClock, bool shotClockViolationFlash, bool buzzerBeaterSlowMo) {
-    // Top-center scoreboard panel
-    SDL_Rect panel{465, 10, 350, 44};
+    // Top-center scoreboard panel (inside 10-foot TV 90% title-safe zone: y >= 36)
+    constexpr int kHudY = jam::xbox::kTitleSafeZone.y;
+    SDL_Rect panel{465, kHudY, 350, 44};
     SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
     SDL_RenderFillRect(renderer, &panel);
     if (buzzerBeaterSlowMo) {
@@ -280,29 +282,29 @@ void drawScoreHud(SDL_Renderer* renderer, int homeScore, int awayScore,
     SDL_RenderDrawRect(renderer, &panel);
 
     // Home team indicator + score
-    SDL_Rect homeTag{475, 18, 10, 26};
+    SDL_Rect homeTag{475, kHudY + 8, 10, 26};
     SDL_SetRenderDrawColor(renderer, 56, 189, 248, 255);
     SDL_RenderFillRect(renderer, &homeTag);
 
     SDL_SetRenderDrawColor(renderer, 248, 250, 252, 255);
-    drawDigit(renderer, (homeScore / 10) % 10, 495, 21, 4);
-    drawDigit(renderer, homeScore % 10, 513, 21, 4);
+    drawDigit(renderer, (homeScore / 10) % 10, 495, kHudY + 11, 4);
+    drawDigit(renderer, homeScore % 10, 513, kHudY + 11, 4);
 
     // Divider dash
-    SDL_Rect dash{539, 30, 10, 4};
+    SDL_Rect dash{539, kHudY + 20, 10, 4};
     SDL_RenderFillRect(renderer, &dash);
 
     // Away score + indicator
-    drawDigit(renderer, (awayScore / 10) % 10, 559, 21, 4);
-    drawDigit(renderer, awayScore % 10, 577, 21, 4);
+    drawDigit(renderer, (awayScore / 10) % 10, 559, kHudY + 11, 4);
+    drawDigit(renderer, awayScore % 10, 577, kHudY + 11, 4);
 
-    SDL_Rect awayTag{601, 18, 10, 26};
+    SDL_Rect awayTag{601, kHudY + 8, 10, 26};
     SDL_SetRenderDrawColor(renderer, 239, 68, 68, 255);
     SDL_RenderFillRect(renderer, &awayTag);
 
     // 24-second shot clock box
     const int scSeconds = std::clamp(static_cast<int>(std::ceil(shotClock)), 0, 24);
-    SDL_Rect scBox{621, 18, 44, 26};
+    SDL_Rect scBox{621, kHudY + 8, 44, 26};
     SDL_SetRenderDrawColor(renderer, (scSeconds <= 5 || shotClockViolationFlash) ? 127 : 30,
                            (scSeconds <= 5 || shotClockViolationFlash) ? 29 : 41,
                            (scSeconds <= 5 || shotClockViolationFlash) ? 29 : 59, 255);
@@ -310,11 +312,11 @@ void drawScoreHud(SDL_Renderer* renderer, int homeScore, int awayScore,
     SDL_SetRenderDrawColor(renderer, (scSeconds <= 5 || shotClockViolationFlash) ? 248 : 250,
                            (scSeconds <= 5 || shotClockViolationFlash) ? 113 : 204,
                            (scSeconds <= 5 || shotClockViolationFlash) ? 113 : 21, 255);
-    drawDigit(renderer, (scSeconds / 10) % 10, 629, 23, 3);
-    drawDigit(renderer, scSeconds % 10, 645, 23, 3);
+    drawDigit(renderer, (scSeconds / 10) % 10, 629, kHudY + 13, 3);
+    drawDigit(renderer, scSeconds % 10, 645, kHudY + 13, 3);
 
     // Shot value badge (2PT vs 3PT vs 4PT indicator)
-    SDL_Rect badge{675, 18, 42, 26};
+    SDL_Rect badge{675, kHudY + 8, 42, 26};
     if (shotValue == 4) {
         SDL_SetRenderDrawColor(renderer, 168, 85, 247, 255);
     } else if (shotValue == 3) {
@@ -324,15 +326,15 @@ void drawScoreHud(SDL_Renderer* renderer, int homeScore, int awayScore,
     }
     SDL_RenderFillRect(renderer, &badge);
     SDL_SetRenderDrawColor(renderer, 248, 250, 252, 255);
-    drawDigit(renderer, shotValue, 691, 23, 3);
+    drawDigit(renderer, shotValue, 691, kHudY + 13, 3);
 
     // Turbo stamina bar
-    SDL_Rect turboBg{729, 22, 74, 18};
+    SDL_Rect turboBg{729, kHudY + 12, 74, 18};
     SDL_SetRenderDrawColor(renderer, 30, 41, 59, 255);
     SDL_RenderFillRect(renderer, &turboBg);
     const int fillW = toInt(70.0f * std::clamp(turboPct, 0.0f, 1.0f));
     if (fillW > 0) {
-        SDL_Rect turboFill{731, 24, fillW, 14};
+        SDL_Rect turboFill{731, kHudY + 14, fillW, 14};
         SDL_SetRenderDrawColor(renderer, turboPct > 0.25f ? 249 : 239,
                                turboPct > 0.25f ? 115 : 68,
                                turboPct > 0.25f ? 22 : 68, 255);
@@ -515,7 +517,8 @@ void drawTextCentered(SDL_Renderer* renderer, const char* text, int centerX, int
 
 void drawRoundClockHud(SDL_Renderer* renderer, const jam::roguelite::TournamentRun& run) {
     const auto& round = run.currentRoundSpec();
-    SDL_Rect panel{30, 12, 230, 40};
+    const jam::xbox::SafeRect safePanel = jam::xbox::clampToSafeZone({64, 36, 230, 40});
+    SDL_Rect panel{safePanel.x, safePanel.y, safePanel.w, safePanel.h};
     SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
     SDL_RenderFillRect(renderer, &panel);
     SDL_SetRenderDrawColor(renderer, round.isBoss ? 192 : 148, round.isBoss ? 38 : 163,
@@ -528,24 +531,25 @@ void drawRoundClockHud(SDL_Renderer* renderer, const jam::roguelite::TournamentR
                   round.isBoss ? "BOSS" : (round.roundNumber == 1 ? "R1" : (round.roundNumber == 2 ? "R2" : "R3")),
                   secs, round.targetScoreToWin);
     SDL_SetRenderDrawColor(renderer, 248, 250, 252, 255);
-    drawText(renderer, buf, 42, 24, 3);
+    drawText(renderer, buf, panel.x + 12, panel.y + 12, 3);
 }
 
 void drawActiveRelicsStrip(SDL_Renderer* renderer, const jam::roguelite::TournamentRun& run, int y) {
     if (run.ownedRelicCount() <= 0) return;
-    int x = 30;
+    const int safeY = jam::xbox::clampToSafeZone({jam::xbox::kTitleSafeZone.x, y, 88, 22}).y;
+    int x = jam::xbox::kTitleSafeZone.x;
     SDL_SetRenderDrawColor(renderer, 148, 163, 184, 255);
-    drawText(renderer, "RELICS:", x, y + 6, 2);
+    drawText(renderer, "RELICS:", x, safeY + 6, 2);
     x += 66;
     for (int i = 0; i < static_cast<int>(jam::roguelite::kRelics.size()); ++i) {
         if (!run.ownedRelics[static_cast<size_t>(i)]) continue;
         const auto& relic = jam::roguelite::kRelics[static_cast<size_t>(i)];
-        SDL_Rect pill{x, y, 88, 22};
+        SDL_Rect pill{x, safeY, 88, 22};
         SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
         SDL_RenderFillRect(renderer, &pill);
         SDL_SetRenderDrawColor(renderer, relic.r, relic.g, relic.b, 255);
         SDL_RenderDrawRect(renderer, &pill);
-        drawTextCentered(renderer, relic.shortTag, x + 44, y + 6, 2);
+        drawTextCentered(renderer, relic.shortTag, x + 44, safeY + 6, 2);
         x += 96;
     }
 }
@@ -554,7 +558,8 @@ void drawToastPopups(SDL_Renderer* renderer, const jam::meta::ToastQueue& toasts
     const jam::meta::ToastNotification* toast = toasts.active();
     if (!toast) return;
 
-    SDL_Rect box{845, 16, 405, 72};
+    const jam::xbox::SafeRect safeBox = jam::xbox::clampToSafeZone({811, 36, 405, 72});
+    SDL_Rect box{safeBox.x, safeBox.y, safeBox.w, safeBox.h};
     SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
     SDL_RenderFillRect(renderer, &box);
     SDL_SetRenderDrawColor(renderer, toast->r, toast->g, toast->b, 255);
@@ -568,6 +573,22 @@ void drawToastPopups(SDL_Renderer* renderer, const jam::meta::ToastQueue& toasts
     drawText(renderer, toast->title.c_str(), box.x + 32, box.y + 14, 3);
     SDL_SetRenderDrawColor(renderer, 226, 232, 240, 255);
     drawText(renderer, toast->subtitle.c_str(), box.x + 32, box.y + 42, 2);
+}
+
+void drawXboxPauseOverlay(SDL_Renderer* renderer, const char* title, const char* subtitle, bool warningAccent) {
+    const jam::xbox::SafeRect safeBox = jam::xbox::clampToSafeZone({240, 250, 800, 220});
+    SDL_Rect box{safeBox.x, safeBox.y, safeBox.w, safeBox.h};
+    SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
+    SDL_RenderFillRect(renderer, &box);
+    SDL_SetRenderDrawColor(renderer, warningAccent ? 239 : 56, warningAccent ? 68 : 189,
+                           warningAccent ? 68 : 248, 255);
+    SDL_RenderDrawRect(renderer, &box);
+    SDL_Rect inner{box.x + 3, box.y + 3, box.w - 6, box.h - 6};
+    SDL_RenderDrawRect(renderer, &inner);
+
+    drawTextCentered(renderer, title, 640, box.y + 52, 4);
+    SDL_SetRenderDrawColor(renderer, 226, 232, 240, 255);
+    drawTextCentered(renderer, subtitle, 640, box.y + 126, 2);
 }
 
 void drawCaptainDraftScreen(SDL_Renderer* renderer, const jam::roguelite::TournamentRun& run,
@@ -957,8 +978,16 @@ int main(int argc, char* argv[]) {
                              static_cast<int>(jam::court::kLogicalHeight));
 
     SDL_GameController* controller = nullptr;
+    jam::xbox::ControllerDisconnectGuard controllerGuard{};
+    jam::xbox::SuspendResumeManager lifecycle{};
     for (int i = 0; i < SDL_NumJoysticks(); ++i) {
-        if (SDL_IsGameController(i)) { controller = SDL_GameControllerOpen(i); break; }
+        if (SDL_IsGameController(i)) {
+            controller = SDL_GameControllerOpen(i);
+            if (controller) {
+                controllerGuard.onControllerConnected();
+                break;
+            }
+        }
     }
 
     const jam::court::CourtSpec& court = jam::court::kDefaultCourt;
@@ -1021,14 +1050,31 @@ int main(int argc, char* argv[]) {
             if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE) running = false;
             if (e.type == SDL_CONTROLLERDEVICEADDED && !controller && SDL_IsGameController(e.cdevice.which)) {
                 controller = SDL_GameControllerOpen(e.cdevice.which);
+                if (controller) {
+                    controllerGuard.onControllerConnected();
+                }
             }
             if (e.type == SDL_CONTROLLERDEVICEREMOVED && controller) {
                 SDL_Joystick* joy = SDL_GameControllerGetJoystick(controller);
                 if (joy && SDL_JoystickInstanceID(joy) == e.cdevice.which) {
                     SDL_GameControllerClose(controller);
                     controller = nullptr;
+                    controllerGuard.onControllerDisconnected();
                 }
             }
+            if (e.type == SDL_APP_WILLENTERBACKGROUND) {
+                lifecycle.onWillEnterBackground(run.phase == jam::roguelite::RunPhase::Playing);
+            }
+            if (e.type == SDL_APP_DIDENTERFOREGROUND) {
+                lifecycle.onDidEnterForeground();
+            }
+            if (e.type == SDL_APP_TERMINATING) {
+                lifecycle.onTerminating();
+                running = false;
+            }
+        }
+        if (lifecycle.consumePendingSave()) {
+            profile.saveToFile(savePath);
         }
 
         const uint8_t* keys = SDL_GetKeyboardState(nullptr);
@@ -1121,6 +1167,32 @@ int main(int argc, char* argv[]) {
         prevDownHeld = navDownHeld;
         prevLbHeld = lbHeld;
         prevRbHeld = rbHeld;
+
+        if (controllerGuard.isPaused() || lifecycle.shouldPauseSimulation()) {
+            const bool keyboardConfirm = (keys[SDL_SCANCODE_RETURN] != 0 || keys[SDL_SCANCODE_SPACE] != 0) &&
+                                         confirmPressed;
+            controllerGuard.tryDismiss(confirmPressed, keyboardConfirm);
+            if (!controllerGuard.isPaused()) {
+                lifecycle.tryResumeFromPause(confirmPressed);
+            }
+
+            if (controllerGuard.isPaused() || lifecycle.shouldPauseSimulation()) {
+                SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
+                SDL_RenderClear(renderer);
+                if (controllerGuard.isPaused()) {
+                    const char* sub = controllerGuard.controllerConnected
+                                          ? "GAMEPAD RECONNECTED - PRESS A / START TO RESUME"
+                                          : "RECONNECT GAMEPAD TO CONTINUE (OR PRESS ENTER)";
+                    drawXboxPauseOverlay(renderer, "CONTROLLER DISCONNECTED", sub, true);
+                } else {
+                    drawXboxPauseOverlay(renderer, "GAME PAUSED",
+                                         "PROGRESS SAVED - PRESS A / START TO RESUME", false);
+                }
+                drawToastPopups(renderer, toasts);
+                SDL_RenderPresent(renderer);
+                continue;
+            }
+        }
 
         toasts.update(dt);
 
@@ -1285,7 +1357,7 @@ int main(int argc, char* argv[]) {
                      match.scoreFlashTimer > 0.0f, match.shotClock,
                      match.shotClockViolationTimer > 0.0f, match.buzzerBeaterActive);
         drawRoundClockHud(renderer, run);
-        drawActiveRelicsStrip(renderer, run, 668);
+        drawActiveRelicsStrip(renderer, run, 660);
         drawToastPopups(renderer, toasts);
 
         SDL_RenderPresent(renderer);
